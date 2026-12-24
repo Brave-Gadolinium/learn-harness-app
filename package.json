@@ -3,12 +3,12 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "next dev --hostname 127.0.0.1 --port 3000",
-    "dev:lan": "next dev --hostname 0.0.0.0 --port 3000",
+    "dev": "next dev --hostname 127.0.0.1 --port 3010",
+    "dev:lan": "next dev --hostname 0.0.0.0 --port 3010",
     "build": "next build",
     "test": "node --import tsx --test tests/*.test.ts",
     "typecheck": "tsc --noEmit",
-    "start": "next start --hostname 127.0.0.1 --port 3000",
+    "start": "next start --hostname 127.0.0.1 --port 3010",
     "start:lan": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/start-lan.ps1",
     "allow:lan": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/allow-private-lan.ps1",
     "lint": "eslint"
