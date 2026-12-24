@@ -1,4 +1,5 @@
 import type { OrchestrationRole } from './orchestrator';
+import { clipText } from './context-budget';
 
 export type OllamaMessage = {
   role: 'system' | 'user' | 'assistant' | 'tool';
@@ -88,11 +89,12 @@ export function toolsForRole(role: OrchestrationRole) {
   return orchestrationTools.filter((tool) => allowed.has(tool.function.name));
 }
 
-export function stagePrompt(role: OrchestrationRole, task: string, artifacts: Record<string, string>) {
+export function stagePrompt(role: OrchestrationRole, task: string, artifacts: Record<string, string>, maxChars = 14_000) {
   const previous = Object.entries(artifacts)
-    .map(([name, value]) => `\n--- ${name} ---\n${value.slice(0, 60_000)}`)
+    .map(([name, value]) => `\n--- ${name} ---\n${clipText(value, 12_000)}`)
     .join('');
-  return `Ты отвечаешь за этап «${role}» в локальном production-оркестраторе.\n\nЗАДАЧА ПОЛЬЗОВАТЕЛЯ:\n${task}\n\nПРЕДЫДУЩИЕ АРТЕФАКТЫ:${previous || '\nнет'}\n\n${roleInstructions[role]}\nПиши по-русски, не утверждай о выполнении того, чего не проверял. Ключевые решения и результаты оформляй структурированно.`;
+  const prompt = `Ты отвечаешь за этап «${role}» в локальном production-оркестраторе.\n\nЗАДАЧА ПОЛЬЗОВАТЕЛЯ:\n${task}\n\nПРЕДЫДУЩИЕ АРТЕФАКТЫ:${previous || '\nнет'}\n\n${roleInstructions[role]}\nПиши по-русски, не утверждай о выполнении того, чего не проверял. Ключевые решения и результаты оформляй структурированно.`;
+  return clipText(prompt, maxChars);
 }
 
 export function parseToolArguments(value: Record<string, unknown> | string | undefined) {
@@ -133,23 +135,48 @@ export async function callOllamaOnce(
   tools?: OrchestrationTool[],
   forceTool?: string,
 ) {
-  const response = await fetch(`${baseUrl}/api/chat`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      model,
-      messages,
-      stream: false,
-      think: false,
-      ...(tools?.length ? { tools } : {}),
-      ...(forceTool ? { tool_choice: { type: 'function', function: { name: forceTool } } } : {}),
-      options: { temperature, num_ctx: context },
-      keep_alive: '10m',
-    }),
-    signal,
-  });
-  const data = await response.json().catch(() => ({})) as OllamaResponse;
-  if (!response.ok) throw new Error(`Ollama вернул HTTP ${response.status}${data.error ? `: ${data.error}` : ''}`);
-  if (data.error) throw new Error(data.error);
-  return data.message || { role: 'assistant' as const, content: '' };
+  const timeoutMs = Number(process.env.OLLAMA_REQUEST_TIMEOUT_MS) || 10 * 60_000;
+  const attempts = Math.max(1, Math.min(5, Number(process.env.OLLAMA_REQUEST_ATTEMPTS) || 2));
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    if (signal.aborted) throw new Error('Выполнение остановлено пользователем');
+    const timeout = AbortSignal.timeout(timeoutMs);
+    const combined = AbortSignal.any([signal, timeout]);
+    let retryable = false;
+    try {
+      const response = await fetch(`${baseUrl}/api/chat`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          model,
+          messages,
+          stream: false,
+          think: false,
+          ...(tools?.length ? { tools } : {}),
+          ...(forceTool ? { tool_choice: { type: 'function', function: { name: forceTool } } } : {}),
+          options: { temperature, num_ctx: context },
+          keep_alive: '10m',
+        }),
+        signal: combined,
+      });
+      const data = await response.json().catch(() => ({})) as OllamaResponse;
+      if (!response.ok) {
+        retryable = response.status >= 500 || response.status === 429;
+        throw new Error(`Ollama вернул HTTP ${response.status}${data.error ? `: ${data.error}` : ''}`);
+      }
+      if (data.error) { retryable = true; throw new Error(data.error); }
+      return data.message || { role: 'assistant' as const, content: '' };
+    } catch (error) {
+      lastError = error;
+      const timedOut = timeout.aborted && !signal.aborted;
+      if (timedOut) retryable = true;
+      if (!retryable && error instanceof TypeError) retryable = true;
+      if (signal.aborted || !retryable || attempt >= attempts) {
+        if (timedOut) throw new Error(`Ollama не ответил за ${Math.round(timeoutMs / 1000)} с (таймаут запроса)`);
+        throw error;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 400 * attempt));
+    }
+  }
+  throw lastError;
 }

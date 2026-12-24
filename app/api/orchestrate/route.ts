@@ -2,9 +2,10 @@ import { z } from 'zod';
 import { addMessage, createChat, getChat, listMessages, renameFromFirstPrompt, updateChat } from '@/lib/chat-db';
 import { allowedRoots, listAgentFiles, readAgentFile, runAgentCommand, verifyAgentToken, writeAgentFile } from '@/lib/agent-security';
 import { configuredModel, listOllamaModels, ollamaBaseUrl } from '@/lib/ollama';
-import { createInitialRun, nextStageAfter, prepareRunForRetry, stageDefinition, type OrchestrationRole, type OrchestrationRun } from '@/lib/orchestrator';
+import { createInitialRun, nextStageAfter, parseReviewVerdict, pendingStageIndex, prepareRunForRetry, stageDefinition, type CommandCheck, type OrchestrationRole, type OrchestrationRun } from '@/lib/orchestrator';
 import { loadRunJournal, saveRunJournal } from '@/lib/orchestrator-store';
 import { bootstrapMessages, callOllamaOnce, extractToolCalls, parseToolArguments, requiredToolsForRole, requiresToolsForRole, stagePrompt, stageSystemPrompt, toolsForRole, type OllamaMessage } from '@/lib/orchestrator-runtime';
+import { clipText, fitMessages, promptTokenBudget, TOOL_RESULT_LIMIT } from '@/lib/context-budget';
 
 const inputSchema = z.object({
   chatId: z.number().int().positive().nullable().optional(),
@@ -21,6 +22,8 @@ const inputSchema = z.object({
 const encoder = new TextEncoder();
 const sse = (event: string, payload: unknown) => encoder.encode(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`);
 const maxToolTurnsPerStage = 60;
+const maxFixCycles = Math.max(0, Number(process.env.ORCHESTRATOR_FIX_CYCLES ?? 1));
+const stageTimeoutMs = Math.max(60_000, Number(process.env.ORCHESTRATOR_STAGE_TIMEOUT_MS) || 20 * 60_000);
 
 async function executeTool(name: string, args: Record<string, unknown>, signal: AbortSignal) {
   if (name === 'list_files') return listAgentFiles(String(args.path || '.'), Number(args.depth || 2));
@@ -45,7 +48,7 @@ async function runStage(
   emit: (event: string, payload: unknown) => void,
 ) {
   const stage = run.stages.find((item) => item.id === role)!;
-  const model = stage.model || stageDefinition(role).modelCandidates.find((candidate) => installedModels.some((installed) => installed === candidate || installed.split(':')[0] === candidate.split(':')[0])) || null;
+  const model = stage.model || stageDefinition(role).modelCandidates.find((candidate) => installedModels.includes(candidate)) || null;
   if (!model) throw new Error(`Для роли «${stage.label}» нет установленной совместимой модели`);
   const startedAt = Date.now();
   stage.status = 'running';
@@ -67,18 +70,21 @@ async function runStage(
   let previousToolName = '';
   let repeatedToolNameTurns = 0;
   let textOnlyRecovery = false;
+  const checks: CommandCheck[] = [];
   const tools = toolsForRole(role);
   const requiredTools = role === 'developer' && run.events.some((event) => event.stage === role && event.type === 'tool' && event.message.startsWith('write_file'))
     ? []
     : requiredToolsForRole(role);
   for (let turn = 1; ; turn += 1) {
     if (signal.aborted) throw new Error('Выполнение остановлено пользователем');
+    if (Date.now() - startedAt > stageTimeoutMs) throw new Error(`Этап «${stage.label}» превысил лимит времени ${Math.round(stageTimeoutMs / 1000)} с`);
     if (turn > maxToolTurnsPerStage) throw new Error(`Этап «${stage.label}» превысил защитный лимит вызовов инструментов`);
     const missingRequiredTools = requiredTools.filter((required) => !usedToolNames.has(required));
     const forceTool = missingRequiredTools.length && turn <= 2 ? missingRequiredTools[0] : undefined;
-    const requestMessages = forceTool
-      ? bootstrapMessages(role, run.task, allowedRoots(), forceTool)
-      : messages;
+    const requestMessages = fitMessages(
+      forceTool ? bootstrapMessages(role, run.task, allowedRoots(), forceTool) : messages,
+      promptTokenBudget(context),
+    );
     const assistant = await callOllamaOnce(ollamaBaseUrl, requestMessages, model, temperature, context, signal, textOnlyRecovery ? [] : tools, textOnlyRecovery ? undefined : forceTool);
     const calls = extractToolCalls(assistant);
     if (!calls.length) {
@@ -124,7 +130,11 @@ async function runStage(
       catch (error) { result = { error: error instanceof Error ? error.message : 'Инструмент завершился ошибкой' }; }
       const durationMs = Date.now() - toolStarted;
       emit('tool', { stage: role, name, status: 'done', round: turn, durationMs, command });
-      messages.push({ role: 'tool', content: JSON.stringify(result).slice(0, 120000) });
+      if (name === 'run_command' && result && typeof result === 'object') {
+        const payload = result as { exitCode?: number | null; timedOut?: boolean; detached?: boolean };
+        if (!payload.detached) checks.push({ command: String(args.command || ''), exitCode: payload.exitCode ?? null, timedOut: Boolean(payload.timedOut) });
+      }
+      messages.push({ role: 'tool', content: clipText(JSON.stringify(result), TOOL_RESULT_LIMIT) });
     }
   }
   const finishedAt = new Date().toISOString();
@@ -132,6 +142,7 @@ async function runStage(
   stage.finishedAt = finishedAt;
   stage.durationMs = Date.now() - startedAt;
   stage.summary = answer.slice(0, 4000);
+  if (role === 'tester') stage.checks = checks;
   run.artifacts[role] = answer;
   run.currentStage = nextStageAfter(role);
   addRunEvent(run, { at: finishedAt, type: 'stage', stage: role, model, message: `${stage.label} завершил работу`, details: { durationMs: stage.durationMs } });
@@ -158,7 +169,7 @@ export async function POST(request: Request) {
   if (!run) {
     const installed = await listOllamaModels().catch(() => []);
     if (!installed.length) return Response.json({ error: 'Ollama недоступен или модели не установлены' }, { status: 503 });
-    run = createInitialRun(input.content, input.model);
+    run = createInitialRun(input.content, input.model, chat.id);
     await saveRunJournal(workspaceRoot, run);
   } else {
     run.task = `${run.task}\n\nУточнение пользователя:\n${input.content}`;
@@ -178,24 +189,45 @@ export async function POST(request: Request) {
       try {
         const installed = (await listOllamaModels()).map((model) => model.name);
         emit('meta', { chatId: chat!.id, runId, model: input.model, mode: 'orchestrator' });
-        if (run!.status === 'running' && run!.currentStage === 'analyst' && run!.stages.find((stage) => stage.id === 'analyst')?.status === 'running') {
-          finalAnswer = await runStage(run!, 'analyst', installed, input.temperature, input.context, upstreamAbort.signal, emit);
-          run!.status = 'waiting_for_clarification';
-          run!.currentStage = 'architect';
-          const next = run!.stages.find((stage) => stage.id === 'architect');
-          if (next) next.status = 'waiting';
-          addRunEvent(run!, { at: new Date().toISOString(), type: 'status', stage: 'analyst', message: 'Ожидание уточнений пользователя перед архитектурой.' });
-          emit('status', { message: 'Аналитик подготовил уточнения. Ответьте на них в этом чате, чтобы продолжить.' });
-        } else {
-          run!.status = 'running';
-          const retryIndex = input.action === 'retry' && input.stage ? run!.stages.findIndex((stage) => stage.id === input.stage) : -1;
-          const startIndex = retryIndex >= 0 ? retryIndex : Math.max(1, run!.stages.findIndex((stage) => stage.id === 'architect'));
-          for (let index = startIndex; index < run!.stages.length; index += 1) {
-            const stage = run!.stages[index];
-            if (stage.status === 'done') continue;
-            finalAnswer = await runStage(run!, stage.id, installed, input.temperature, input.context, upstreamAbort.signal, emit);
-            await saveRunJournal(workspaceRoot, run!);
+        run!.status = 'running';
+        const retryIndex = input.action === 'retry' && input.stage ? run!.stages.findIndex((stage) => stage.id === input.stage) : -1;
+        let index = retryIndex >= 0 ? retryIndex : pendingStageIndex(run!);
+        if (index < 0) index = run!.stages.length;
+        let fixCycles = 0;
+        while (index < run!.stages.length) {
+          const stage = run!.stages[index];
+          if (stage.status === 'done') { index += 1; continue; }
+          finalAnswer = await runStage(run!, stage.id, installed, input.temperature, input.context, upstreamAbort.signal, emit);
+          await saveRunJournal(workspaceRoot, run!);
+
+          if (stage.id === 'analyst') {
+            run!.status = 'waiting_for_clarification';
+            run!.currentStage = 'architect';
+            const next = run!.stages.find((item) => item.id === 'architect');
+            if (next) next.status = 'waiting';
+            addRunEvent(run!, { at: new Date().toISOString(), type: 'status', stage: 'analyst', message: 'Ожидание уточнений пользователя перед архитектурой.' });
+            emit('status', { message: 'Аналитик подготовил уточнения. Ответьте на них в этом чате, чтобы продолжить.' });
+            break;
           }
+
+          const testerFailed = stage.id === 'tester' && fixCycles < maxFixCycles
+            && (stage.checks || []).some((check) => check.exitCode !== 0 || check.timedOut);
+          const reviewerRejected = stage.id === 'reviewer' && fixCycles < maxFixCycles && parseReviewVerdict(finalAnswer) === 'fix_required';
+          if (testerFailed || reviewerRejected) {
+            fixCycles += 1;
+            const reason = testerFailed
+              ? `Проверки тестировщика завершились с ошибкой (${(stage.checks || []).filter((check) => check.exitCode !== 0 || check.timedOut).map((check) => check.command).join('; ').slice(0, 300)})`
+              : 'Ревьюер вернул VERDICT: FIX_REQUIRED';
+            addRunEvent(run!, { at: new Date().toISOString(), type: 'status', stage: stage.id, message: `${reason}. Возвращаю этап разработчику (попытка ${fixCycles} из ${maxFixCycles}).` });
+            emit('status', { message: `${reason}. Возвращаю этап разработчику — попытка ${fixCycles} из ${maxFixCycles}.` });
+            prepareRunForRetry(run!, 'developer');
+            await saveRunJournal(workspaceRoot, run!);
+            index = run!.stages.findIndex((item) => item.id === 'developer');
+            continue;
+          }
+          index += 1;
+        }
+        if (run!.status !== 'waiting_for_clarification') {
           run!.status = 'completed';
           run!.currentStage = null;
           addRunEvent(run!, { at: new Date().toISOString(), type: 'status', message: 'Production pipeline завершён.' });

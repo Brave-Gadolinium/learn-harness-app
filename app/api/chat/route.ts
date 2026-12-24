@@ -2,6 +2,8 @@ import { z } from 'zod';
 import { addMessage, createChat, getChat, listMessages, renameFromFirstPrompt, updateChat } from '@/lib/chat-db';
 import { allowedRoots, listAgentFiles, readAgentFile, runAgentCommand, verifyAgentToken, writeAgentFile } from '@/lib/agent-security';
 import { assertInstalledModel, configuredModel, ollamaBaseUrl } from '@/lib/ollama';
+import { clipText, fitMessages, promptTokenBudget, TOOL_RESULT_LIMIT } from '@/lib/context-budget';
+import { callOllamaOnce, type OrchestrationTool } from '@/lib/orchestrator-runtime';
 
 const inputSchema = z.object({
   chatId: z.number().int().positive().nullable().optional(),
@@ -19,8 +21,10 @@ type OllamaResponse = { message?: OllamaMessage; done?: boolean; error?: string 
 
 const encoder = new TextEncoder();
 const sse = (event: string, payload: unknown) => encoder.encode(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`);
+const maxAgentSteps = Math.max(1, Number(process.env.AGENT_MAX_STEPS) || 60);
+const streamIdleTimeoutMs = Math.max(15_000, Number(process.env.OLLAMA_STREAM_IDLE_TIMEOUT_MS) || 180_000);
 
-const agentTools = [
+const agentTools: OrchestrationTool[] = [
   { type: 'function', function: { name: 'list_files', description: 'Показать дерево файлов в разрешённой рабочей папке перед изменениями.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'Абсолютный путь или путь относительно рабочей папки.' }, depth: { type: 'integer', minimum: 0, maximum: 4 } }, required: ['path'] } } },
   { type: 'function', function: { name: 'read_file', description: 'Прочитать текстовый файл из разрешённой рабочей папки.', parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] } } },
   { type: 'function', function: { name: 'write_file', description: 'Создать или перезаписать текстовый файл в разрешённой рабочей папке.', parameters: { type: 'object', properties: { path: { type: 'string' }, content: { type: 'string' } }, required: ['path', 'content'] } } },
@@ -45,29 +49,31 @@ async function executeAgentTool(name: string, args: Record<string, unknown>, sig
   throw new Error(`Неизвестный инструмент: ${name}`);
 }
 
-async function callOllama(messages: OllamaMessage[], model: string, temperature: number, context: number, signal: AbortSignal, tools?: typeof agentTools) {
-  const response = await fetch(`${ollamaBaseUrl}/api/chat`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model, messages, stream: false, think: false, ...(tools ? { tools } : {}), options: { temperature, num_ctx: context }, keep_alive: '10m' }), signal });
-  const data = await response.json().catch(() => ({})) as OllamaResponse;
-  if (!response.ok) throw new Error(`Ollama вернул HTTP ${response.status}${data.error ? `: ${data.error}` : ''}`);
-  if (data.error) throw new Error(data.error);
-  return data.message || { role: 'assistant' as const, content: '' };
-}
-
 async function streamNormalAnswer(controller: ReadableStreamDefaultController<Uint8Array>, history: OllamaMessage[], input: z.infer<typeof inputSchema>, signal: AbortSignal) {
-  const response = await fetch(`${ollamaBaseUrl}/api/chat`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: input.model, messages: history, stream: true, think: false, options: { temperature: input.temperature, num_ctx: input.context }, keep_alive: '10m' }), signal });
-  if (!response.ok || !response.body) {
-    const detail = await response.text().catch(() => '');
-    throw new Error(`Ollama вернул HTTP ${response.status}${detail ? `: ${detail.slice(0, 300)}` : ''}`);
-  }
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = '';
-  let answer = '';
-  let finished = false;
+  const localAbort = new AbortController();
+  const forwardAbort = () => localAbort.abort();
+  if (signal.aborted) localAbort.abort();
+  else signal.addEventListener('abort', forwardAbort, { once: true });
+  let lastActivity = Date.now();
+  const watchdog = setInterval(() => {
+    if (Date.now() - lastActivity > streamIdleTimeoutMs) localAbort.abort();
+  }, 1_000);
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   try {
+    const response = await fetch(`${ollamaBaseUrl}/api/chat`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: input.model, messages: history, stream: true, think: false, options: { temperature: input.temperature, num_ctx: input.context }, keep_alive: '10m' }), signal: localAbort.signal });
+    if (!response.ok || !response.body) {
+      const detail = await response.text().catch(() => '');
+      throw new Error(`Ollama вернул HTTP ${response.status}${detail ? `: ${detail.slice(0, 300)}` : ''}`);
+    }
+    reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let answer = '';
+    let finished = false;
     while (true) {
       const result = await reader.read();
       if (result.done) break;
+      lastActivity = Date.now();
       buffer += decoder.decode(result.value, { stream: true });
       const lines = buffer.split('\n');
       buffer = lines.pop() || '';
@@ -86,17 +92,25 @@ async function streamNormalAnswer(controller: ReadableStreamDefaultController<Ui
       const token = chunk.message?.content || '';
       if (token) { answer += token; controller.enqueue(sse('token', { token })); }
     }
-  } finally { reader.releaseLock(); }
-  return answer;
+    return answer;
+  } catch (error) {
+    if (localAbort.signal.aborted && !signal.aborted) {
+      throw new Error(`Ollama не присылает данные дольше ${Math.round(streamIdleTimeoutMs / 1000)} с — поток остановлен по таймауту`);
+    }
+    throw error;
+  } finally {
+    clearInterval(watchdog);
+    signal.removeEventListener('abort', forwardAbort);
+    try { reader?.releaseLock(); } catch { /* reader уже освобождён */ }
+  }
 }
 
 async function runAgentAnswer(controller: ReadableStreamDefaultController<Uint8Array>, history: OllamaMessage[], input: z.infer<typeof inputSchema>, signal: AbortSignal) {
   const messages: OllamaMessage[] = [{ role: 'system', content: agentSystem(allowedRoots()) }, ...history];
-  let round = 0;
-  while (true) {
-    round += 1;
+  for (let round = 1; ; round += 1) {
+    if (round > maxAgentSteps) throw new Error(`Режим разработчика превысил лимит шагов (${maxAgentSteps})`);
     controller.enqueue(sse('status', { message: `Шаг ${round}: модель анализирует результат и выбирает следующее действие.` }));
-    const assistant = await callOllama(messages, input.model, input.temperature, input.context, signal, agentTools);
+    const assistant = await callOllamaOnce(ollamaBaseUrl, fitMessages(messages, promptTokenBudget(input.context)), input.model, input.temperature, input.context, signal, agentTools);
     const toolCalls = assistant.tool_calls || [];
     if (!toolCalls.length) return assistant.content || '';
     messages.push(assistant);
@@ -108,7 +122,7 @@ async function runAgentAnswer(controller: ReadableStreamDefaultController<Uint8A
       let result: unknown;
       try { result = await executeAgentTool(name, args, signal); } catch (error) { result = { error: error instanceof Error ? error.message : 'Инструмент завершился ошибкой' }; }
       controller.enqueue(sse('tool', { name, status: 'done', round, durationMs: Date.now() - startedAt }));
-      messages.push({ role: 'tool', content: JSON.stringify(result).slice(0, 120000) });
+      messages.push({ role: 'tool', content: clipText(JSON.stringify(result), TOOL_RESULT_LIMIT) });
     }
   }
 }
@@ -126,7 +140,10 @@ export async function POST(request: Request) {
 
   const previous = listMessages(chat.id);
   addMessage(chat.id, 'user', input.content);
-  const history: OllamaMessage[] = [...previous, { role: 'user' as const, content: input.content }].filter((message) => message.role !== 'system').slice(-80).map((message) => ({ role: message.role, content: message.content }));
+  const rawHistory: OllamaMessage[] = [...previous, { role: 'user' as const, content: input.content }]
+    .filter((message) => message.role !== 'system')
+    .map((message) => ({ role: message.role, content: message.content }));
+  const history = fitMessages(rawHistory, promptTokenBudget(input.context));
   updateChat(chat.id, { model: input.model });
 
   const upstreamAbort = new AbortController();

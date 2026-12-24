@@ -4,6 +4,8 @@ import {
   ORCHESTRATION_STAGES,
   chooseModelForRole,
   createInitialRun,
+  parseReviewVerdict,
+  pendingStageIndex,
   prepareRunForRetry,
   nextStageAfter,
   type OrchestrationRole,
@@ -24,6 +26,33 @@ test('роль выбирает установленную модель с бе�
   assert.equal(chooseModelForRole('developer', installed), 'qwen3:8b');
   assert.equal(chooseModelForRole('reviewer', installed), 'qwen3:8b');
   assert.equal(chooseModelForRole('release', ['unrelated:1b']), null);
+});
+
+test('модель подбирается по точному тегу, а не только по базовому имени', () => {
+  assert.equal(chooseModelForRole('developer', ['qwen3:4b', 'qwen2.5-coder:7b']), 'qwen2.5-coder:7b');
+  assert.equal(chooseModelForRole('developer', ['qwen3:4b']), null);
+});
+
+test('pendingStageIndex возвращает текущий незавершённый этап, включая analyst после остановки', () => {
+  const run = createInitialRun('Задача', 'qwen3:8b');
+  assert.equal(pendingStageIndex(run), 0);
+
+  run.stages[0].status = 'done';
+  run.currentStage = 'architect';
+  run.stages[1].status = 'waiting';
+  assert.equal(pendingStageIndex(run), 1);
+
+  run.stages[0].status = 'error';
+  run.currentStage = 'analyst';
+  assert.equal(pendingStageIndex(run), 0);
+});
+
+test('parseReviewVerdict распознаёт PASS и FIX_REQUIRED в разных форматах', () => {
+  assert.equal(parseReviewVerdict('Итог проверки.\nVERDICT: PASS'), 'pass');
+  assert.equal(parseReviewVerdict('**VERDICT: FIX_REQUIRED** — есть замечания'), 'fix_required');
+  assert.equal(parseReviewVerdict('VERDICT: FIX REQUIRED'), 'fix_required');
+  assert.equal(parseReviewVerdict('VERDICT: FIX_REQUIRED\nпотом VERDICT: PASS'), 'pass');
+  assert.equal(parseReviewVerdict('Просто текст без вердикта'), 'unknown');
 });
 
 test('новый запуск начинается с analyst и содержит всех участников', () => {

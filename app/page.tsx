@@ -1,95 +1,530 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
-import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
-import { oneDark } from 'react-syntax-highlighter/dist/esm/styles/prism';
-import { AlertTriangle, CheckCircle2, CircleDot, Copy, Download, Menu, MessageSquare, Moon, Plus, Send, Settings2, ShieldCheck, Square, Sun, Trash2, Workflow, X } from 'lucide-react';
+import { Download, Menu, Moon, Plus, ShieldCheck, Sun } from 'lucide-react';
+import Sidebar from './_chat/components/Sidebar';
+import OrchestratorBoard from './_chat/components/OrchestratorBoard';
+import MessageList from './_chat/components/MessageList';
+import Composer from './_chat/components/Composer';
+import SettingsPanel from './_chat/components/SettingsPanel';
+import { DEFAULT_CONTEXT, DEFAULT_MODEL, ORCHESTRATOR_STAGES, SETTINGS_STORAGE_KEY } from './_chat/constants';
+import { formatDuration, looksSensitive, runStatusLabel } from './_chat/format';
+import type { Chat, GenerationSettings, Message, Model, OrchestrationStage, RunSummary } from './_chat/types';
 
-type Chat = { id: number; title: string; model: string; createdAt: string; updatedAt: string };
-type Message = { id: number | string; chatId: number; role: 'user' | 'assistant' | 'system'; content: string; model?: string | null; createdAt?: string };
-type Model = { name: string; size: number; details?: { parameter_size?: string; quantization_level?: string; family?: string } };
-type OrchestrationStage = { id: string; label: string; role: string; description: string; status: 'queued' | 'running' | 'done' | 'error' | 'waiting'; model?: string | null; durationMs?: number; output?: string };
-
-const DEFAULT_MODEL = 'qwen3:8b';
-const DEFAULT_CONTEXT = 8192;
-const ORCHESTRATOR_STAGES: OrchestrationStage[] = [
-  { id: 'analyst', label: 'Аналитик', role: 'analyst', description: 'Уточняет цель и ограничения.', status: 'queued' },
-  { id: 'architect', label: 'Архитектор', role: 'architect', description: 'Создаёт план и критерии готовности.', status: 'queued' },
-  { id: 'developer', label: 'Разработчик', role: 'developer', description: 'Пишет код в папке проекта.', status: 'queued' },
-  { id: 'tester', label: 'Тестировщик', role: 'tester', description: 'Запускает проверки и preview.', status: 'queued' },
-  { id: 'reviewer', label: 'Ревьюер', role: 'reviewer', description: 'Проверяет результат и риски.', status: 'queued' },
-  { id: 'release', label: 'Релиз', role: 'release', description: 'Готовит production-отчёт.', status: 'queued' },
-];
-
-function formatBytes(bytes: number) { return bytes ? `${(bytes / 1024 ** 3).toFixed(1)} ГБ` : ''; }
-function formatDuration(milliseconds: number) { return milliseconds < 1000 ? `${milliseconds} мс` : `${(milliseconds / 1000).toFixed(1)} с`; }
-function looksSensitive(value: string) { return [/^[\w.+-]+@[\w.-]+\.[a-z]{2,}$/i, /(?:\+?\d[\d ()-]{8,}\d)/, /(?:парол|password|секрет|secret|токен|token|api[_ -]?key)/i, /(?:sk-[a-z0-9]{20,}|ghp_[a-z0-9]{20,})/i].some((pattern) => pattern.test(value)); }
-
-function MessageBody({ content }: { content: string }) {
-  return <ReactMarkdown remarkPlugins={[remarkGfm]} components={{
-    code({ className, children, ...props }) { const match = /language-(\w+)/.exec(className || ''); return match ? <SyntaxHighlighter language={match[1]} style={oneDark} PreTag="div">{String(children).replace(/\n$/, '')}</SyntaxHighlighter> : <code className="inline-code" {...props}>{children}</code>; },
-    a({ children, href, ...props }) { return <a href={href} target="_blank" rel="noreferrer" {...props}>{children}</a>; },
-  }}>{content || ' '}</ReactMarkdown>;
-}
+type StreamPayload = {
+  chatId?: number;
+  runId?: string;
+  model?: string;
+  token?: string;
+  message?: string;
+  name?: string;
+  id?: string;
+  label?: string;
+  role?: string;
+  description?: string;
+  output?: string;
+  mode?: string;
+  status?: string;
+  round?: number;
+  durationMs?: number;
+  command?: string;
+};
 
 export default function Home() {
-  const [chats, setChats] = useState<Chat[]>([]); const [currentChatId, setCurrentChatId] = useState<number | null>(null); const [messages, setMessages] = useState<Message[]>([]); const [models, setModels] = useState<Model[]>([]);
-  const [selectedModel, setSelectedModel] = useState(DEFAULT_MODEL); const [temperature, setTemperature] = useState(0.7); const [context, setContext] = useState(DEFAULT_CONTEXT); const [draft, setDraft] = useState(''); const [streaming, setStreaming] = useState(false); const [loading, setLoading] = useState(true); const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [dark, setDark] = useState(() => typeof window !== 'undefined' && window.localStorage.getItem('local-assistant-theme') === 'dark'); const [error, setError] = useState(''); const [sensitiveWarning, setSensitiveWarning] = useState(false); const [ollamaAvailable, setOllamaAvailable] = useState<boolean | null>(null);
-  const [agentMode, setAgentMode] = useState(false); const [orchestratorMode, setOrchestratorMode] = useState(false); const [agentToken, setAgentToken] = useState(''); const [agentStatus, setAgentStatus] = useState(''); const [agentStepCount, setAgentStepCount] = useState(0); const [agentElapsedMs, setAgentElapsedMs] = useState(0); const [runId, setRunId] = useState<string | null>(null); const [orchestrationStages, setOrchestrationStages] = useState<OrchestrationStage[]>(ORCHESTRATOR_STAGES); const [currentStage, setCurrentStage] = useState('');
-  const controllerRef = useRef<AbortController | null>(null); const textareaRef = useRef<HTMLTextAreaElement | null>(null); const agentStartedAtRef = useRef<number | null>(null);
+  const [chats, setChats] = useState<Chat[]>([]);
+  const [currentChatId, setCurrentChatId] = useState<number | null>(null);
+  const [messages, setMessages] = useState<Message[]>([]);
+  const [models, setModels] = useState<Model[]>([]);
+
+  const [selectedModel, setSelectedModel] = useState(DEFAULT_MODEL);
+  const [temperature, setTemperature] = useState(0.7);
+  const [context, setContext] = useState(DEFAULT_CONTEXT);
+  const [settingsReady, setSettingsReady] = useState(false);
+
+  const [draft, setDraft] = useState('');
+  const [streaming, setStreaming] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [dark, setDark] = useState(() => typeof window !== 'undefined' && window.localStorage.getItem('local-assistant-theme') === 'dark');
+  const [error, setError] = useState('');
+  const [sensitiveWarning, setSensitiveWarning] = useState(false);
+  const [ollamaAvailable, setOllamaAvailable] = useState<boolean | null>(null);
+
+  const [agentMode, setAgentMode] = useState(false);
+  const [orchestratorMode, setOrchestratorMode] = useState(false);
+  const [agentToken, setAgentToken] = useState('');
+  const [agentStatus, setAgentStatus] = useState('');
+  const [agentStepCount, setAgentStepCount] = useState(0);
+  const [agentElapsedMs, setAgentElapsedMs] = useState(0);
+  const [runId, setRunId] = useState<string | null>(null);
+  const [orchestrationStages, setOrchestrationStages] = useState<OrchestrationStage[]>(ORCHESTRATOR_STAGES);
+  const [currentStage, setCurrentStage] = useState('');
+
+  const [runs, setRuns] = useState<RunSummary[]>([]);
+  const [runsLoading, setRunsLoading] = useState(false);
+
+  const controllerRef = useRef<AbortController | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const agentStartedAtRef = useRef<number | null>(null);
   const currentChat = useMemo(() => chats.find((chat) => chat.id === currentChatId), [chats, currentChatId]);
 
-  const loadChats = useCallback(async () => { const response = await fetch('/api/chats', { cache: 'no-store' }); if (!response.ok) throw new Error('Не удалось загрузить историю'); setChats((await response.json() as { chats: Chat[] }).chats); }, []);
-  const loadModels = useCallback(async () => { const response = await fetch('/api/models', { cache: 'no-store' }); const data = await response.json() as { available: boolean; models: Model[] }; setOllamaAvailable(data.available); setModels(data.models || []); if (data.models?.length) setSelectedModel((current) => data.models.some((model) => model.name === current) ? current : (data.models.find((model) => model.name === DEFAULT_MODEL) || data.models[0]).name); }, []);
-  async function loadChat(id: number) { const response = await fetch(`/api/chats/${id}`, { cache: 'no-store' }); if (!response.ok) throw new Error('Не удалось открыть чат'); const data = await response.json() as { chat: Chat; messages: Message[] }; setCurrentChatId(data.chat.id); setSelectedModel(data.chat.model); setMessages(data.messages); setError(''); }
+  const loadChats = useCallback(async () => {
+    const response = await fetch('/api/chats', { cache: 'no-store' });
+    if (!response.ok) throw new Error('Не удалось загрузить историю');
+    setChats((await response.json() as { chats: Chat[] }).chats);
+  }, []);
 
-  useEffect(() => { const timer = window.setTimeout(() => { void Promise.all([loadChats(), loadModels()]).catch((reason: unknown) => setError(reason instanceof Error ? reason.message : 'Не удалось загрузить приложение')).finally(() => setLoading(false)); }, 0); return () => window.clearTimeout(timer); }, [loadChats, loadModels]);
-  useEffect(() => { document.documentElement.dataset.theme = dark ? 'dark' : 'light'; window.localStorage.setItem('local-assistant-theme', dark ? 'dark' : 'light'); }, [dark]);
-  useEffect(() => { if (!streaming || (!agentMode && !orchestratorMode)) return undefined; agentStartedAtRef.current = Date.now(); const timer = window.setInterval(() => { if (agentStartedAtRef.current) setAgentElapsedMs(Date.now() - agentStartedAtRef.current); }, 250); return () => window.clearInterval(timer); }, [streaming, agentMode, orchestratorMode]);
+  const loadModels = useCallback(async () => {
+    const response = await fetch('/api/models', { cache: 'no-store' });
+    const data = await response.json() as { available: boolean; models: Model[] };
+    setOllamaAvailable(data.available);
+    setModels(data.models || []);
+    if (data.models?.length) {
+      setSelectedModel((current) => (
+        data.models.some((model) => model.name === current)
+          ? current
+          : (data.models.find((model) => model.name === DEFAULT_MODEL) || data.models[0]).name
+      ));
+    }
+  }, []);
 
-  function newChat() { controllerRef.current?.abort(); setStreaming(false); setCurrentChatId(null); setMessages([]); setError(''); setSensitiveWarning(false); setAgentStatus(''); setAgentStepCount(0); setAgentElapsedMs(0); setRunId(null); setCurrentStage(''); setOrchestrationStages(ORCHESTRATOR_STAGES); setDraft(''); textareaRef.current?.focus(); setSidebarOpen(false); }
-  async function removeChat(id: number) { if (!window.confirm('Удалить этот чат и его локальную историю?')) return; const response = await fetch(`/api/chats/${id}`, { method: 'DELETE' }); if (!response.ok) { setError('Не удалось удалить чат'); return; } if (id === currentChatId) newChat(); await loadChats(); }
+  const loadRuns = useCallback(async () => {
+    setRunsLoading(true);
+    try {
+      const response = await fetch('/api/orchestrate/runs', { cache: 'no-store' });
+      if (!response.ok) return;
+      const data = await response.json() as { runs?: RunSummary[] };
+      setRuns(data.runs ?? []);
+    } catch {
+      // Список журналов — вспомогательный интерфейс, его сбой не должен ломать чат.
+    } finally {
+      setRunsLoading(false);
+    }
+  }, []);
+
+  async function loadChat(id: number) {
+    const response = await fetch(`/api/chats/${id}`, { cache: 'no-store' });
+    if (!response.ok) throw new Error('Не удалось открыть чат');
+    const data = await response.json() as { chat: Chat; messages: Message[] };
+    setCurrentChatId(data.chat.id);
+    setSelectedModel(data.chat.model);
+    setMessages(data.messages);
+    setError('');
+  }
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void Promise.all([loadChats(), loadModels()])
+        .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : 'Не удалось загрузить приложение'))
+        .finally(() => setLoading(false));
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [loadChats, loadModels]);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+    window.localStorage.setItem('local-assistant-theme', dark ? 'dark' : 'light');
+  }, [dark]);
+
+  useEffect(() => {
+    if (!streaming || (!agentMode && !orchestratorMode)) return undefined;
+    agentStartedAtRef.current = Date.now();
+    const timer = window.setInterval(() => {
+      if (agentStartedAtRef.current) setAgentElapsedMs(Date.now() - agentStartedAtRef.current);
+    }, 250);
+    return () => window.clearInterval(timer);
+  }, [streaming, agentMode, orchestratorMode]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      try {
+        const raw = window.localStorage.getItem(SETTINGS_STORAGE_KEY);
+        if (raw) {
+          const saved = JSON.parse(raw) as Partial<GenerationSettings>;
+          if (typeof saved.model === 'string' && saved.model) setSelectedModel(saved.model);
+          if (typeof saved.temperature === 'number' && saved.temperature >= 0 && saved.temperature <= 2) setTemperature(saved.temperature);
+          if (typeof saved.context === 'number' && saved.context >= 1024 && saved.context <= 32768) setContext(saved.context);
+        }
+      } catch {
+        // Повреждённые настройки игнорируем и используем значения по умолчанию.
+      }
+      setSettingsReady(true);
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  useEffect(() => {
+    if (!settingsReady) return;
+    try {
+      window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify({ model: selectedModel, temperature, context }));
+    } catch {
+      // localStorage может быть недоступен в приватном режиме — не мешаем работе чата.
+    }
+  }, [settingsReady, selectedModel, temperature, context]);
+
+  useEffect(() => {
+    if (!orchestratorMode) return;
+    const timer = window.setTimeout(() => void loadRuns(), 0);
+    return () => window.clearTimeout(timer);
+  }, [orchestratorMode, loadRuns]);
+
+  function newChat() {
+    controllerRef.current?.abort();
+    setStreaming(false);
+    setCurrentChatId(null);
+    setMessages([]);
+    setError('');
+    setSensitiveWarning(false);
+    setAgentStatus('');
+    setAgentStepCount(0);
+    setAgentElapsedMs(0);
+    setRunId(null);
+    setCurrentStage('');
+    setOrchestrationStages(ORCHESTRATOR_STAGES);
+    setDraft('');
+    textareaRef.current?.focus();
+    setSidebarOpen(false);
+  }
+
+  async function selectChat(id: number) {
+    try {
+      await loadChat(id);
+      setRunId(null);
+      setCurrentStage('');
+      setOrchestrationStages(ORCHESTRATOR_STAGES);
+      setAgentStatus('');
+      setAgentStepCount(0);
+      setAgentElapsedMs(0);
+    } catch (reason: unknown) {
+      setError(reason instanceof Error ? reason.message : 'Не удалось открыть чат');
+    }
+    setSidebarOpen(false);
+  }
+
+  async function removeChat(id: number) {
+    if (!window.confirm('Удалить этот чат и его локальную историю?')) return;
+    const response = await fetch(`/api/chats/${id}`, { method: 'DELETE' });
+    if (!response.ok) {
+      setError('Не удалось удалить чат');
+      return;
+    }
+    if (id === currentChatId) newChat();
+    await loadChats();
+  }
+
+  async function openRun(id: string) {
+    const run = runs.find((item) => item.id === id);
+    if (!run) return;
+    if (run.chatId) {
+      try {
+        await loadChat(run.chatId);
+      } catch (reason: unknown) {
+        setError(reason instanceof Error ? reason.message : 'Не удалось открыть чат запуска');
+      }
+    }
+    setRunId(run.id);
+    setOrchestrationStages((previous) => previous.map((stage) => {
+      const saved = run.stages.find((item) => item.id === stage.id);
+      if (!saved) return { ...stage, status: 'queued', model: undefined, durationMs: undefined, output: undefined };
+      return {
+        ...stage,
+        label: saved.label || stage.label,
+        description: saved.description || stage.description,
+        status: saved.status,
+        model: saved.model,
+        durationMs: saved.durationMs,
+        output: saved.output ?? saved.error ?? undefined,
+      };
+    }));
+    setCurrentStage(run.currentStage ?? '');
+    setAgentStatus(`Открыт журнал запуска ${run.id.slice(0, 8)} · ${runStatusLabel(run.status)}`);
+    setError('');
+    setSidebarOpen(false);
+  }
 
   async function sendMessage(force = false, options?: { content?: string; action?: 'retry'; stage?: string }) {
-    const content = (options?.content ?? draft).trim(); if (!content || streaming) return; if (!force && looksSensitive(content)) { setSensitiveWarning(true); return; }
-    setSensitiveWarning(false); setError(''); setAgentStatus(''); setAgentStepCount(0); setAgentElapsedMs(0); setDraft(''); const messageIdBase = `${messages.length}-${agentStepCount}-${runId || 'new'}`; const localId = `local-${messageIdBase}`; const assistantId = `assistant-${messageIdBase}`;
-    setMessages((old) => [...old, { id: localId, chatId: currentChatId || 0, role: 'user', content }, { id: assistantId, chatId: currentChatId || 0, role: 'assistant', content: '' }]); setStreaming(true); const controller = new AbortController(); controllerRef.current = controller; let liveChatId = currentChatId;
+    const content = (options?.content ?? draft).trim();
+    if (!content || streaming) return;
+    if (!force && looksSensitive(content)) {
+      setSensitiveWarning(true);
+      return;
+    }
+    setSensitiveWarning(false);
+    setError('');
+    setAgentStatus('');
+    setAgentStepCount(0);
+    setAgentElapsedMs(0);
+    setDraft('');
+    const messageIdBase = `${messages.length}-${agentStepCount}-${runId || 'new'}`;
+    const localId = `local-${messageIdBase}`;
+    const assistantId = `assistant-${messageIdBase}`;
+    setMessages((old) => [
+      ...old,
+      { id: localId, chatId: currentChatId || 0, role: 'user', content },
+      { id: assistantId, chatId: currentChatId || 0, role: 'assistant', content: '' },
+    ]);
+    setStreaming(true);
+    const controller = new AbortController();
+    controllerRef.current = controller;
+    let liveChatId = currentChatId;
     try {
       const endpoint = orchestratorMode ? '/api/orchestrate' : '/api/chat';
-      const response = await fetch(endpoint, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ chatId: currentChatId, runId: orchestratorMode && runId ? runId : undefined, content, model: selectedModel, temperature, context, agentMode, agentToken: (agentMode || orchestratorMode) ? agentToken : undefined, action: options?.action, stage: options?.stage }), signal: controller.signal });
-      if (!response.ok) { const data = await response.json().catch(() => ({})) as { error?: string }; throw new Error(data.error || `Ошибка сервера HTTP ${response.status}`); }
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          chatId: currentChatId,
+          runId: orchestratorMode && runId ? runId : undefined,
+          content,
+          model: selectedModel,
+          temperature,
+          context,
+          agentMode,
+          agentToken: (agentMode || orchestratorMode) ? agentToken : undefined,
+          action: options?.action,
+          stage: options?.stage,
+        }),
+        signal: controller.signal,
+      });
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({})) as { error?: string };
+        throw new Error(data.error || `Ошибка сервера HTTP ${response.status}`);
+      }
       if (!response.body) throw new Error('Сервер не вернул поток ответа');
-      const reader = response.body.getReader(); const decoder = new TextDecoder(); let buffer = ''; let eventName = '';
-      while (true) { const chunk = await reader.read(); if (chunk.done) break; buffer += decoder.decode(chunk.value, { stream: true }); const lines = buffer.split('\n'); buffer = lines.pop() || ''; for (const line of lines) { if (line.startsWith('event:')) eventName = line.slice(6).trim(); if (!line.startsWith('data:')) continue; const payload = JSON.parse(line.slice(5).trim()) as { chatId?: number; runId?: string; model?: string; token?: string; message?: string; name?: string; id?: string; label?: string; role?: string; description?: string; output?: string; mode?: string; status?: string; round?: number; durationMs?: number; command?: string }; if (eventName === 'meta' && payload.chatId) { liveChatId = payload.chatId; setCurrentChatId(payload.chatId); if (payload.runId) setRunId(payload.runId); } if (eventName === 'token' && payload.token) setMessages((old) => old.map((message) => message.id === assistantId ? { ...message, content: message.content + payload.token } : message)); if (eventName === 'stage' && payload.id) { setCurrentStage(payload.id); setOrchestrationStages((old) => old.map((stage) => stage.id === payload.id ? { ...stage, status: (payload.status as OrchestrationStage['status']) || stage.status, model: payload.model, durationMs: payload.durationMs, output: payload.output, label: payload.label || stage.label, description: payload.description || stage.description } : stage)); setAgentStatus(`${payload.label || payload.id} · ${payload.status === 'running' ? 'выполняет этап' : 'этап завершён'}`); } if (eventName === 'status' && payload.message) setAgentStatus(payload.message); if (eventName === 'tool' && payload.name) { if (payload.round) setAgentStepCount(payload.round); setAgentStatus(payload.status === 'running' ? `Шаг ${payload.round || 0} · ${payload.name} выполняется${payload.command ? `: ${payload.command}` : ''}` : `${payload.name} завершён за ${formatDuration(payload.durationMs || 0)}`); } if (eventName === 'error' && payload.message) setError(payload.message); } }
-      await loadChats(); if (liveChatId) await loadChat(liveChatId);
-    } catch (reason: unknown) { if (!(reason instanceof DOMException && reason.name === 'AbortError')) setError(reason instanceof Error ? reason.message : 'Генерация завершилась ошибкой'); }
-    finally { controllerRef.current = null; setStreaming(false); setSensitiveWarning(false); }
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let eventName = '';
+      while (true) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        buffer += decoder.decode(chunk.value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop() || '';
+        for (const line of lines) {
+          if (line.startsWith('event:')) eventName = line.slice(6).trim();
+          if (!line.startsWith('data:')) continue;
+          const payload = JSON.parse(line.slice(5).trim()) as StreamPayload;
+          if (eventName === 'meta' && payload.chatId) {
+            liveChatId = payload.chatId;
+            setCurrentChatId(payload.chatId);
+            if (payload.runId) setRunId(payload.runId);
+          }
+          if (eventName === 'token' && payload.token) {
+            setMessages((old) => old.map((message) => (
+              message.id === assistantId ? { ...message, content: message.content + payload.token } : message
+            )));
+          }
+          if (eventName === 'stage' && payload.id) {
+            setCurrentStage(payload.id);
+            setOrchestrationStages((old) => old.map((stage) => (
+              stage.id === payload.id
+                ? {
+                    ...stage,
+                    status: (payload.status as OrchestrationStage['status']) || stage.status,
+                    model: payload.model,
+                    durationMs: payload.durationMs,
+                    output: payload.output,
+                    label: payload.label || stage.label,
+                    description: payload.description || stage.description,
+                  }
+                : stage
+            )));
+            setAgentStatus(`${payload.label || payload.id} · ${payload.status === 'running' ? 'выполняет этап' : 'этап завершён'}`);
+          }
+          if (eventName === 'status' && payload.message) setAgentStatus(payload.message);
+          if (eventName === 'tool' && payload.name) {
+            if (payload.round) setAgentStepCount(payload.round);
+            setAgentStatus(
+              payload.status === 'running'
+                ? `Шаг ${payload.round || 0} · ${payload.name} выполняется${payload.command ? `: ${payload.command}` : ''}`
+                : `${payload.name} завершён за ${formatDuration(payload.durationMs || 0)}`,
+            );
+          }
+          if (eventName === 'error' && payload.message) setError(payload.message);
+        }
+      }
+      await loadChats();
+      if (liveChatId) await loadChat(liveChatId);
+    } catch (reason: unknown) {
+      if (!(reason instanceof DOMException && reason.name === 'AbortError')) {
+        setError(reason instanceof Error ? reason.message : 'Генерация завершилась ошибкой');
+      }
+    } finally {
+      controllerRef.current = null;
+      setStreaming(false);
+      setSensitiveWarning(false);
+      if (orchestratorMode) void loadRuns();
+    }
   }
-  function stopGeneration() { controllerRef.current?.abort(); setStreaming(false); setAgentStatus('Задача остановлена пользователем.'); }
+
+  function stopGeneration() {
+    controllerRef.current?.abort();
+    setStreaming(false);
+    setAgentStatus('Задача остановлена пользователем.');
+  }
+
   function retryStage(stageId: string) {
     if (!runId || streaming) return;
     const stage = orchestrationStages.find((item) => item.id === stageId);
     const targetIndex = orchestrationStages.findIndex((item) => item.id === stageId);
     const content = `Повтори этап «${stage?.label || stageId}» и все следующие этапы по текущему журналу.`;
     setCurrentStage(stageId);
-    setOrchestrationStages((old) => old.map((item, index) => index >= targetIndex ? { ...item, status: 'queued', durationMs: undefined, output: undefined } : item));
+    setOrchestrationStages((old) => old.map((item, index) => (
+      index >= targetIndex ? { ...item, status: 'queued', durationMs: undefined, output: undefined } : item
+    )));
     void sendMessage(false, { content, action: 'retry', stage: stageId });
   }
-  function exportChat() { const title = currentChat?.title || 'Новый чат'; const markdown = `# ${title}\n\n${messages.map((message) => `## ${message.role === 'user' ? 'Вы' : 'Ассистент'}\n\n${message.content}`).join('\n\n')}`; const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' }); const url = URL.createObjectURL(blob); const link = document.createElement('a'); link.href = url; link.download = `${title.replace(/[^\p{L}\p{N}_-]+/gu, '-').slice(0, 60) || 'chat'}.md`; link.click(); URL.revokeObjectURL(url); }
-  function copyMessage(content: string) { void navigator.clipboard.writeText(content); }
-  function handleKeyDown(event: React.KeyboardEvent<HTMLTextAreaElement>) { if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); void sendMessage(); } }
+
+  function exportChat() {
+    const title = currentChat?.title || 'Новый чат';
+    const markdown = `# ${title}\n\n${messages.map((message) => `## ${message.role === 'user' ? 'Вы' : 'Ассистент'}\n\n${message.content}`).join('\n\n')}`;
+    const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${title.replace(/[^\p{L}\p{N}_-]+/gu, '-').slice(0, 60) || 'chat'}.md`;
+    link.click();
+    URL.revokeObjectURL(url);
+  }
+
+  const copyMessage = useCallback((content: string) => {
+    void navigator.clipboard.writeText(content);
+  }, []);
+
+  function handleOrchestratorModeChange(checked: boolean) {
+    setOrchestratorMode(checked);
+    if (checked) setAgentMode(false);
+  }
+
+  function handleAgentModeChange(checked: boolean) {
+    setAgentMode(checked);
+    if (checked) {
+      setOrchestratorMode(false);
+      setRunId(null);
+    }
+  }
+
   if (loading) return <div className="loading-screen">Запускаем локальный интерфейс…</div>;
 
-  return <div className="app-shell">
-    <aside className={`sidebar ${sidebarOpen ? 'is-open' : ''}`}><div className="sidebar-head"><div className="brand-mark">⌁</div><div><strong>Локальный AI</strong><span>QWEN WORKSPACE</span></div><button className="icon-button mobile-only" onClick={() => setSidebarOpen(false)} aria-label="Закрыть меню"><X size={18} /></button></div><button className="new-chat-button" onClick={newChat}><Plus size={18} /> Новый чат</button><div className="history-label">ИСТОРИЯ ДИАЛОГОВ</div><div className="chat-list">{chats.length === 0 && <div className="empty-history">Здесь появятся сохранённые чаты.</div>}{chats.map((chat) => <div className={`chat-list-row ${chat.id === currentChatId ? 'active' : ''}`} key={chat.id}><button onClick={() => { void loadChat(chat.id); setSidebarOpen(false); }}><MessageSquare size={15} /><span>{chat.title}</span></button><button className="delete-chat" onClick={() => void removeChat(chat.id)} aria-label="Удалить чат"><Trash2 size={14} /></button></div>)}</div><div className="sidebar-foot"><div className="local-badge"><ShieldCheck size={17} /><div><b>Данные локально</b><span>Запросы не уходят в облако</span></div></div><div className="runtime-line"><span className={ollamaAvailable ? 'status-dot online' : 'status-dot'} /> Ollama {ollamaAvailable ? 'подключён' : 'недоступен'}</div></div></aside>
-    <main className="main-area"><header className="topbar"><button className="icon-button" onClick={() => setSidebarOpen((value) => !value)} aria-label="Открыть меню"><Menu size={20} /></button><div className="top-title"><span className="eyebrow">ПРИВАТНАЯ ЛОКАЛЬНАЯ СЕССИЯ</span><strong>{currentChat?.title || 'Новый чат'}</strong></div><div className="top-actions"><span className="model-pill">{orchestratorMode ? `Оркестратор · ${currentStage || 'готов'}` : selectedModel}</span><button className="icon-button" onClick={() => setDark((value) => !value)} aria-label="Сменить тему">{dark ? <Sun size={18} /> : <Moon size={18} />}</button></div></header>
-      <section className="workspace"><div className="chat-toolbar"><div><span className="eyebrow">ЛОКАЛЬНЫЙ РЕЖИМ</span><h1>{messages.length ? 'Продолжайте диалог' : 'Чем займёмся сегодня?'}</h1></div><div className="toolbar-actions">{messages.length > 0 && <button className="secondary-button" onClick={exportChat}><Download size={16} /> Экспорт</button>}<button className="secondary-button" onClick={newChat}><Plus size={16} /> Новый чат</button></div></div>
-      <div className="privacy-note"><ShieldCheck size={17} /><span><b>Обработка только на этом компьютере.</b> Не отправляйте пароли, ключи и другие секреты. Перед отправкой чувствительных данных появится дополнительное подтверждение.</span></div>{orchestratorMode && <section className="orchestrator-board"><div className="orchestrator-board-head"><div><span className="eyebrow">PRODUCTION PIPELINE</span><h2>Кто сейчас работает</h2></div><div className="orchestrator-live"><CircleDot size={15} />{currentStage ? `Этап: ${currentStage}` : 'Готов к запуску'}</div></div><div className="orchestrator-stages">{orchestrationStages.map((stage, index) => <div className={`orchestration-stage ${stage.status} ${currentStage === stage.id ? 'current' : ''}`} key={stage.id}><div className="stage-index">{stage.status === 'done' ? <CheckCircle2 size={16} /> : stage.status === 'error' ? <AlertTriangle size={16} /> : index + 1}</div><div className="stage-body"><b>{stage.label}</b><span>{stage.description}</span>{stage.model && <small>{stage.model}{stage.durationMs ? ` · ${formatDuration(stage.durationMs)}` : ''}</small>}{runId && !streaming && stage.status === 'done' && stage.id !== 'analyst' && <button className="stage-retry-button" onClick={() => retryStage(stage.id)}>Повторить этап</button>}</div></div>)}</div><div className="orchestrator-note"><Workflow size={15} /> Модели загружаются последовательно. Журнал запуска сохраняется в <code>.orchestrator/runs/</code>.</div></section>}{error && <div className="error-note" role="alert">{error}<button onClick={() => setError('')} aria-label="Закрыть">×</button></div>}
-      <div className="messages-panel">{messages.length === 0 ? <div className="welcome-card"><div className="welcome-icon">✦</div><h2>{orchestratorMode ? 'Оркестратор production-задач' : 'Приватный помощник на Qwen'}</h2><p>{orchestratorMode ? 'Опишите задачу целиком. Аналитик уточнит требования, а затем роли по очереди доведут проект до проверенного результата.' : 'Задайте вопрос, попросите объяснить код или помогите себе с идеей. Ответ генерируется локальной моделью через Ollama.'}</p><div className="quick-prompts"><button onClick={() => setDraft(orchestratorMode ? 'Создай production-приложение каталога товаров с поиском и тестами.' : 'Объясни простыми словами, как работает рекурсия.')}>{orchestratorMode ? 'Запустить проект' : 'Объяснить тему'}</button><button onClick={() => setDraft('Проверь этот план и предложи улучшения.')}>Проверить план</button><button onClick={() => setDraft(orchestratorMode ? 'Сделай веб-приложение для учёта продаж и подготовь его к запуску.' : 'Напиши небольшой пример на TypeScript.')}>{orchestratorMode ? 'Учёт продаж' : 'Написать код'}</button></div></div> : messages.map((message) => message.role === 'system' ? null : <article className={`message ${message.role}`} key={message.id}><div className="avatar">{message.role === 'user' ? 'Вы' : 'AI'}</div><div className="message-content"><div className="message-label">{message.role === 'user' ? 'Вы' : orchestratorMode ? 'Оркестратор · локально' : 'Qwen · локально'}</div><div className="markdown"><MessageBody content={message.content} />{streaming && message.id === messages[messages.length - 1]?.id && <span className="cursor" />}</div>{message.role === 'assistant' && message.content && <button className="copy-button" onClick={() => copyMessage(message.content)}><Copy size={14} /> Копировать</button>}</div></article>)}</div>
-      <div className="composer-wrap">{sensitiveWarning && <div className="sensitive-warning"><div><b>В сообщении могут быть приватные данные.</b><span>Проверьте текст. Он останется на этом компьютере, но его получит локальная модель.</span></div><div className="warning-actions"><button onClick={() => setSensitiveWarning(false)}>Изменить</button><button className="danger-button" onClick={() => void sendMessage(true)}>Отправить всё равно</button></div></div>}<div className="composer"><textarea ref={textareaRef} value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={handleKeyDown} placeholder="Напишите сообщение…" rows={3} disabled={streaming} aria-label="Сообщение" /><div className="composer-bottom"><span>Ctrl + Enter — отправить · {context.toLocaleString('ru-RU')} токенов контекста</span>{streaming ? <button className="stop-button" onClick={stopGeneration}><Square size={15} /> Остановить</button> : <button className="send-button" onClick={() => void sendMessage()} disabled={!draft.trim()}><Send size={16} /> Отправить</button>}</div></div></div>
-      <section className="settings-card"><div className="settings-title"><Settings2 size={17} /><b>Настройки генерации</b><span>хранятся только в этом браузере</span></div><div className="settings-grid"><label>Модель<select value={selectedModel} onChange={(event) => setSelectedModel(event.target.value)} disabled={streaming}>{models.length ? models.map((model) => <option value={model.name} key={model.name}>{model.name} {model.details?.quantization_level ? `· ${model.details.quantization_level}` : ''} {model.size ? `· ${formatBytes(model.size)}` : ''}</option>) : <option value={selectedModel}>{selectedModel} (не установлена)</option>}</select></label><label>Температура <output>{temperature.toFixed(1)}</output><input type="range" min="0" max="2" step="0.1" value={temperature} onChange={(event) => setTemperature(Number(event.target.value))} /></label><label>Макс. контекст <output>{context.toLocaleString('ru-RU')}</output><input type="range" min="2048" max="32768" step="1024" value={context} onChange={(event) => setContext(Number(event.target.value))} /></label></div><div className="agent-panel"><label className="agent-toggle"><input type="checkbox" checked={orchestratorMode} onChange={(event) => { setOrchestratorMode(event.target.checked); if (event.target.checked) setAgentMode(false); }} disabled={streaming} /><span><b>Оркестратор production-задач</b><small>Аналитик, архитектор, разработчик, тестировщик, ревьюер и релиз работают по очереди.</small></span></label><label className="agent-toggle"><input type="checkbox" checked={agentMode} onChange={(event) => { setAgentMode(event.target.checked); if (event.target.checked) { setOrchestratorMode(false); setRunId(null); } }} disabled={streaming} /><span><b>Режим разработчика</b><small>Один агент работает с файлами и терминалом до завершения задачи.</small></span></label>{(agentMode || orchestratorMode) && <label className="agent-token-field">LOCAL_AGENT_TOKEN<input type="password" value={agentToken} onChange={(event) => setAgentToken(event.target.value)} placeholder="Введите токен из .env.local" autoComplete="off" disabled={streaming} /></label>}{(agentMode || orchestratorMode) && <div className="agent-runtime"><span>{agentStepCount ? `Шагов: ${agentStepCount}` : 'Готов к задаче'}</span><span>Время: {formatDuration(agentElapsedMs)}</span></div>}{(agentMode || orchestratorMode) && agentStatus && <div className="agent-status">{agentStatus}</div>}</div></section><footer>Локальный AI-ассистент · {orchestratorMode ? 'оркестратор' : 'Ollama'} · {selectedModel} · без передачи переписки в облако</footer></section></main>
-  </div>;
+  return (
+    <div className="app-shell">
+      <Sidebar
+        chats={chats}
+        currentChatId={currentChatId}
+        open={sidebarOpen}
+        ollamaAvailable={ollamaAvailable}
+        onClose={() => setSidebarOpen(false)}
+        onNewChat={newChat}
+        onSelectChat={(id) => void selectChat(id)}
+        onRemoveChat={(id) => void removeChat(id)}
+      />
+      <main className="main-area">
+        <header className="topbar">
+          <button className="icon-button" onClick={() => setSidebarOpen((value) => !value)} aria-label="Открыть меню">
+            <Menu size={20} />
+          </button>
+          <div className="top-title">
+            <span className="eyebrow">ПРИВАТНАЯ ЛОКАЛЬНАЯ СЕССИЯ</span>
+            <strong>{currentChat?.title || 'Новый чат'}</strong>
+          </div>
+          <div className="top-actions">
+            <span className="model-pill">
+              {orchestratorMode ? `Оркестратор · ${currentStage || 'готов'}` : selectedModel}
+            </span>
+            <button className="icon-button" onClick={() => setDark((value) => !value)} aria-label="Сменить тему">
+              {dark ? <Sun size={18} /> : <Moon size={18} />}
+            </button>
+          </div>
+        </header>
+        <section className="workspace">
+          <div className="chat-toolbar">
+            <div>
+              <span className="eyebrow">ЛОКАЛЬНЫЙ РЕЖИМ</span>
+              <h1>{messages.length ? 'Продолжайте диалог' : 'Чем займёмся сегодня?'}</h1>
+            </div>
+            <div className="toolbar-actions">
+              {messages.length > 0 && (
+                <button className="secondary-button" onClick={exportChat}>
+                  <Download size={16} /> Экспорт
+                </button>
+              )}
+              <button className="secondary-button" onClick={newChat}>
+                <Plus size={16} /> Новый чат
+              </button>
+            </div>
+          </div>
+          <div className="privacy-note">
+            <ShieldCheck size={17} />
+            <span>
+              <b>Обработка только на этом компьютере.</b> Не отправляйте пароли, ключи и другие секреты. Перед отправкой
+              чувствительных данных появится дополнительное подтверждение.
+            </span>
+          </div>
+          {orchestratorMode && (
+            <OrchestratorBoard
+              stages={orchestrationStages}
+              currentStage={currentStage}
+              runId={runId}
+              streaming={streaming}
+              onRetry={retryStage}
+              runs={runs}
+              runsLoading={runsLoading}
+              onRefreshRuns={() => void loadRuns()}
+              onOpenRun={(id) => void openRun(id)}
+            />
+          )}
+          {error && (
+            <div className="error-note" role="alert">
+              {error}
+              <button onClick={() => setError('')} aria-label="Закрыть">
+                ×
+              </button>
+            </div>
+          )}
+          <MessageList
+            messages={messages}
+            streaming={streaming}
+            orchestratorMode={orchestratorMode}
+            onCopy={copyMessage}
+            onQuickPrompt={setDraft}
+          />
+          <Composer
+            draft={draft}
+            onDraftChange={setDraft}
+            onSend={() => void sendMessage()}
+            onForceSend={() => void sendMessage(true)}
+            onStop={stopGeneration}
+            streaming={streaming}
+            context={context}
+            sensitiveWarning={sensitiveWarning}
+            onDismissWarning={() => setSensitiveWarning(false)}
+            textareaRef={textareaRef}
+          />
+          <SettingsPanel
+            models={models}
+            selectedModel={selectedModel}
+            onModelChange={setSelectedModel}
+            temperature={temperature}
+            onTemperatureChange={setTemperature}
+            context={context}
+            onContextChange={setContext}
+            streaming={streaming}
+            orchestratorMode={orchestratorMode}
+            onOrchestratorModeChange={handleOrchestratorModeChange}
+            agentMode={agentMode}
+            onAgentModeChange={handleAgentModeChange}
+            agentToken={agentToken}
+            onAgentTokenChange={setAgentToken}
+            agentStepCount={agentStepCount}
+            agentElapsedMs={agentElapsedMs}
+            agentStatus={agentStatus}
+          />
+          <footer>
+            Локальный AI-ассистент · {orchestratorMode ? 'оркестратор' : 'Ollama'} · {selectedModel} · без передачи переписки в облако
+          </footer>
+        </section>
+      </main>
+    </div>
+  );
 }

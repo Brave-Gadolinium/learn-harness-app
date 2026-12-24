@@ -17,12 +17,20 @@ export type RunStage = OrchestrationStage & {
   durationMs?: number;
   summary?: string;
   error?: string;
+  checks?: CommandCheck[];
+};
+
+export type CommandCheck = {
+  command: string;
+  exitCode: number | null;
+  timedOut?: boolean;
 };
 
 export type OrchestrationRun = {
   id: string;
   task: string;
   baseModel: string;
+  chatId?: number | null;
   status: 'running' | 'waiting_for_clarification' | 'completed' | 'error' | 'stopped';
   currentStage: OrchestrationRole | null;
   createdAt: string;
@@ -89,7 +97,31 @@ export const ORCHESTRATION_STAGES: OrchestrationStage[] = [
 export function chooseModelForRole(role: OrchestrationRole, installedModels: string[]): string | null {
   const stage = ORCHESTRATION_STAGES.find((item) => item.role === role);
   if (!stage) return null;
-  return stage.modelCandidates.find((candidate) => installedModels.some((installed) => installed === candidate || installed.split(':')[0] === candidate.split(':')[0])) || null;
+  // Точное совпадение тега: иначе qwen3:4b мог бы «заменить» qwen3:8b.
+  return stage.modelCandidates.find((candidate) => installedModels.includes(candidate)) || null;
+}
+
+/**
+ * Индекс этапа, с которого нужно продолжить запуск.
+ * Возвращает незавершённый текущий этап (включая analyst после stop/error),
+ * а если его нет — первый незавершённый этап плана.
+ */
+export function pendingStageIndex(run: Pick<OrchestrationRun, 'stages' | 'currentStage'>): number {
+  if (run.currentStage) {
+    const index = run.stages.findIndex((stage) => stage.id === run.currentStage);
+    if (index >= 0 && run.stages[index].status !== 'done') return index;
+  }
+  return run.stages.findIndex((stage) => stage.status !== 'done');
+}
+
+export type ReviewVerdict = 'pass' | 'fix_required' | 'unknown';
+
+/** Разбирает последний VERDICT в ответе ревьюера. */
+export function parseReviewVerdict(answer: string): ReviewVerdict {
+  const matches = [...answer.matchAll(/VERDICT\s*[:—–-]?\s*[*_`]*\s*(FIX[_\s-]?REQUIRED|PASS)/gi)];
+  if (matches.length === 0) return 'unknown';
+  const value = matches[matches.length - 1][1].toUpperCase();
+  return value.startsWith('FIX') ? 'fix_required' : 'pass';
 }
 
 export function nextStageAfter(stage: OrchestrationRole): OrchestrationRole | null {
@@ -97,13 +129,14 @@ export function nextStageAfter(stage: OrchestrationRole): OrchestrationRole | nu
   return index >= 0 ? ORCHESTRATION_STAGES[index + 1]?.id || null : null;
 }
 
-export function createInitialRun(task: string, baseModel: string): OrchestrationRun {
+export function createInitialRun(task: string, baseModel: string, chatId?: number | null): OrchestrationRun {
   const now = new Date().toISOString();
   const id = crypto.randomUUID();
   return {
     id,
     task,
     baseModel,
+    ...(chatId !== undefined ? { chatId } : {}),
     status: 'running',
     currentStage: 'analyst',
     createdAt: now,
@@ -131,6 +164,7 @@ export function prepareRunForRetry(run: OrchestrationRun, role: OrchestrationRol
     delete stage.durationMs;
     delete stage.summary;
     delete stage.error;
+    delete stage.checks;
     delete run.artifacts[stage.id];
   }
   run.status = 'running';
