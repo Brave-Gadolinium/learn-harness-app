@@ -8,14 +8,14 @@ import { bootstrapMessages, callOllamaOnce, extractToolCalls, parseToolArguments
 
 const inputSchema = z.object({
   chatId: z.number().int().positive().nullable().optional(),
-  runId: z.string().regex(/^[a-zA-Z0-9_-]{8,120}$/).optional(),
+  runId: z.string().regex(/^[a-zA-Z0-9_-]{8,120}$/).nullable().optional(),
   content: z.string().trim().min(1, 'Введите сообщение').max(20000),
   model: z.string().trim().min(1).max(120).default(configuredModel),
   temperature: z.number().min(0).max(2).default(0.7),
   context: z.number().int().min(1024).max(32768).default(8192),
-  agentToken: z.string().max(200).optional(),
-  action: z.enum(['retry']).optional(),
-  stage: z.enum(['analyst', 'architect', 'developer', 'tester', 'reviewer', 'release']).optional(),
+  agentToken: z.string().max(200).nullable().optional(),
+  action: z.enum(['retry']).nullable().optional(),
+  stage: z.enum(['analyst', 'architect', 'developer', 'tester', 'reviewer', 'release']).nullable().optional(),
 });
 
 const encoder = new TextEncoder();
@@ -143,7 +143,7 @@ export async function POST(request: Request) {
   const parsed = inputSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return Response.json({ error: parsed.error.issues[0]?.message || 'Некорректный запрос' }, { status: 400 });
   const input = parsed.data;
-  if (!verifyAgentToken(input.agentToken)) return Response.json({ error: 'Оркестратор заблокирован: неверный LOCAL_AGENT_TOKEN' }, { status: 401 });
+  if (!verifyAgentToken(input.agentToken ?? undefined)) return Response.json({ error: 'Оркестратор заблокирован: неверный LOCAL_AGENT_TOKEN' }, { status: 401 });
   const workspaceRoot = allowedRoots()[0];
   let chat = input.chatId ? getChat(input.chatId) : undefined;
   if (input.chatId && !chat) return Response.json({ error: 'Чат не найден' }, { status: 404 });

@@ -59,7 +59,7 @@ export default function Home() {
     setMessages((old) => [...old, { id: localId, chatId: currentChatId || 0, role: 'user', content }, { id: assistantId, chatId: currentChatId || 0, role: 'assistant', content: '' }]); setStreaming(true); const controller = new AbortController(); controllerRef.current = controller; let liveChatId = currentChatId;
     try {
       const endpoint = orchestratorMode ? '/api/orchestrate' : '/api/chat';
-      const response = await fetch(endpoint, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ chatId: currentChatId, runId: orchestratorMode ? runId : undefined, content, model: selectedModel, temperature, context, agentMode, agentToken: (agentMode || orchestratorMode) ? agentToken : undefined, action: options?.action, stage: options?.stage }), signal: controller.signal });
+      const response = await fetch(endpoint, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ chatId: currentChatId, runId: orchestratorMode && runId ? runId : undefined, content, model: selectedModel, temperature, context, agentMode, agentToken: (agentMode || orchestratorMode) ? agentToken : undefined, action: options?.action, stage: options?.stage }), signal: controller.signal });
       if (!response.ok) { const data = await response.json().catch(() => ({})) as { error?: string }; throw new Error(data.error || `Ошибка сервера HTTP ${response.status}`); }
       if (!response.body) throw new Error('Сервер не вернул поток ответа');
       const reader = response.body.getReader(); const decoder = new TextDecoder(); let buffer = ''; let eventName = '';
