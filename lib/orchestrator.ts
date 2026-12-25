@@ -31,7 +31,7 @@ export type OrchestrationRun = {
   task: string;
   baseModel: string;
   chatId?: number | null;
-  status: 'running' | 'waiting_for_clarification' | 'completed' | 'error' | 'stopped';
+  status: 'running' | 'waiting_for_clarification' | 'completed' | 'blocked' | 'error' | 'stopped';
   currentStage: OrchestrationRole | null;
   createdAt: string;
   updatedAt: string;

@@ -1,18 +1,10 @@
+# 0.9 Safety Preview: запуск на 0.0.0.0 запрещён (SEC-02).
+# Не запускает Next.js и не печатает LAN URL, чтобы не создать ложное ощущение защищённого доступа.
 $ErrorActionPreference = 'Stop'
-$projectRoot = Split-Path -Parent $PSScriptRoot
-$ip = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
-  Where-Object { $_.IPAddress -notmatch '^(127|169\.254)' } |
-  Where-Object { (Get-NetConnectionProfile -InterfaceIndex $_.InterfaceIndex -ErrorAction SilentlyContinue).NetworkCategory -eq 'Private' } |
-  Select-Object -First 1 -ExpandProperty IPAddress
+Write-Error @'
+Запуск LAN-режима отключён в 0.9 Safety Preview.
 
-if (-not $ip) {
-  Write-Warning 'No IPv4 address found on a Private network.'
-} else {
-  Write-Host "Phone URL: http://${ip}:3010" -ForegroundColor Cyan
-}
-Write-Host 'LAN mode is for a trusted private network only.' -ForegroundColor Yellow
-
-$nextCli = Join-Path $projectRoot 'node_modules\next\dist\bin\next'
-if (-not (Test-Path -LiteralPath $nextCli)) { throw 'Dependencies are missing. Run npm install first.' }
-Set-Location $projectRoot
-& node $nextCli start --hostname 0.0.0.0 --port 3010
+Безопасного HTTPS reverse proxy с доверенным сертификатом и явного подтверждения владельца ещё нет.
+Используйте docs/README-раздел «Запуск только на этом ПК» (127.0.0.1). Ollama, worker и SQLite в LAN не публикуются.
+'@
+exit 1

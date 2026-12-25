@@ -1,9 +1,18 @@
 import { z } from 'zod';
 import { addMessage, createChat, getChat, listMessages, renameFromFirstPrompt, updateChat } from '@/lib/chat-db';
-import { allowedRoots, listAgentFiles, readAgentFile, runAgentCommand, verifyAgentToken, writeAgentFile } from '@/lib/agent-security';
-import { assertInstalledModel, configuredModel, ollamaBaseUrl } from '@/lib/ollama';
+import { allowedRoots, listAgentFiles, readAgentFile, runAgentCommand, writeAgentFile } from '@/lib/agent-security';
+import { assertCompletionModel, configuredModel, ollamaBaseUrl } from '@/lib/ollama';
 import { clipText, fitMessages, promptTokenBudget, TOOL_RESULT_LIMIT } from '@/lib/context-budget';
 import { callOllamaOnce, type OrchestrationTool } from '@/lib/orchestrator-runtime';
+import { listDbConfigs } from '@/lib/db-readonly';
+import { dbCommandPreview, dbReadOnlyTools, dbSystemPrompt, executeDbReadOnlyTool } from '@/lib/db-tools';
+import { auditDbToolCall, consumeDbQueryBudget, createDbQueryBudget, type DbToolAuditOutcome } from '@/lib/db-guard';
+import { apiError, isErrorResponse, requireApiSession } from '@/lib/api-security';
+import { FEATURE_DISABLED_MESSAGES, isCapabilityEnabled } from '@/lib/feature-flags';
+import { getAppDb } from '@/lib/app-db';
+import { buildChatContextAsync, ChatContextError, EMPTY_CHAT_CONTEXT } from '@/lib/chat-context';
+import { KnowledgeError } from '@/lib/knowledge';
+import { knowledgeErrorResponse } from '@/lib/knowledge-http';
 
 const inputSchema = z.object({
   chatId: z.number().int().positive().nullable().optional(),
@@ -12,7 +21,41 @@ const inputSchema = z.object({
   temperature: z.number().min(0).max(2).default(0.7),
   context: z.number().int().min(1024).max(32768).default(8192),
   agentMode: z.boolean().default(false),
-  agentToken: z.string().max(200).optional(),
+  databaseMode: z.boolean().default(false),
+  useMemory: z.boolean().default(false),
+  useKnowledge: z.boolean().default(false),
+  knowledgeMode: z.enum(['lexical', 'hybrid']).default('lexical'),
+  contextScope: z.enum(['global', 'project']).default('global'),
+  projectId: z.string().trim().min(1).max(200).optional(),
+}).superRefine((value, context) => {
+  if (value.contextScope === 'global' && value.projectId !== undefined) {
+    context.addIssue({
+      code: 'custom',
+      path: ['projectId'],
+      message: 'projectId допустим только для проектной области памяти и знаний.',
+    });
+  }
+  if (value.contextScope === 'project' && (value.useMemory || value.useKnowledge) && !value.projectId) {
+    context.addIssue({
+      code: 'custom',
+      path: ['projectId'],
+      message: 'Для проектной области памяти и знаний укажите projectId.',
+    });
+  }
+  if (value.knowledgeMode === 'hybrid' && !value.useKnowledge) {
+    context.addIssue({
+      code: 'custom',
+      path: ['knowledgeMode'],
+      message: 'Гибридный поиск знаний требует включённого поиска по локальным знаниям.',
+    });
+  }
+  if (value.knowledgeMode === 'hybrid' && (value.agentMode || value.databaseMode)) {
+    context.addIssue({
+      code: 'custom',
+      path: ['knowledgeMode'],
+      message: 'Гибридный поиск знаний доступен только в обычном чате.',
+    });
+  }
 });
 
 type OllamaMessage = { role: 'system' | 'user' | 'assistant' | 'tool'; content: string; tool_calls?: OllamaToolCall[] };
@@ -127,23 +170,96 @@ async function runAgentAnswer(controller: ReadableStreamDefaultController<Uint8A
   }
 }
 
+async function runDatabaseAnswer(controller: ReadableStreamDefaultController<Uint8Array>, history: OllamaMessage[], input: z.infer<typeof inputSchema>, signal: AbortSignal) {
+  const messages: OllamaMessage[] = [{ role: 'system', content: dbSystemPrompt() }, ...history];
+  // Лимит действует на весь ответ, включая все шаги и повторные попытки после ошибок MySQL.
+  const queryBudget = createDbQueryBudget();
+  for (let round = 1; ; round += 1) {
+    if (round > maxAgentSteps) throw new Error(`Режим базы данных превысил лимит шагов (${maxAgentSteps})`);
+    controller.enqueue(sse('status', { message: `Шаг ${round}: модель изучает базы данных и выбирает следующий запрос.` }));
+    const assistant = await callOllamaOnce(ollamaBaseUrl, fitMessages(messages, promptTokenBudget(input.context)), input.model, input.temperature, input.context, signal, dbReadOnlyTools);
+    const toolCalls = assistant.tool_calls || [];
+    if (!toolCalls.length) return assistant.content || '';
+    messages.push(assistant);
+    for (const call of toolCalls) {
+      const name = call.function?.name || '';
+      const args = parseToolArguments(call.function?.arguments);
+      const startedAt = Date.now();
+      controller.enqueue(sse('tool', { name, status: 'running', round, command: dbCommandPreview(name, args) }));
+      let result: unknown;
+      let outcome: DbToolAuditOutcome = 'ok';
+      if (name === 'db_query' && !consumeDbQueryBudget(queryBudget)) {
+        outcome = 'budget_exceeded';
+        result = {
+          error: `Превышен лимит ${queryBudget.limit} вызовов db_query на один ответ. Запрос не выполнен. Сформируй ответ по уже полученным данным.`,
+          code: 'DB_QUERY_BUDGET_EXCEEDED',
+        };
+      } else {
+        try { result = await executeDbReadOnlyTool(name, args); } catch (error) { outcome = 'error'; result = { error: error instanceof Error ? error.message : 'Инструмент завершился ошибкой' }; }
+      }
+      const durationMs = Date.now() - startedAt;
+      try {
+        // Аудит не должен раскрывать SQL/ячейки/ошибки MySQL и не должен ронять уже выполненный запрос.
+        auditDbToolCall(getAppDb(), { tool: name, args, outcome, durationMs, result, at: startedAt });
+      } catch { /* Лучшая попытка: сбой локального аудита не превращает успешный SELECT в ошибку. */ }
+      controller.enqueue(sse('tool', { name, status: 'done', round, durationMs }));
+      messages.push({ role: 'tool', content: clipText(JSON.stringify(result), TOOL_RESULT_LIMIT) });
+    }
+  }
+}
+
 export async function POST(request: Request) {
+  const auth = await requireApiSession(request);
+  if (isErrorResponse(auth)) return auth;
   const parsed = inputSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return Response.json({ error: parsed.error.issues[0]?.message || 'Некорректный запрос' }, { status: 400 });
   const input = parsed.data;
-  if (input.agentMode && !verifyAgentToken(input.agentToken)) return Response.json({ error: 'Режим разработчика заблокирован: неверный LOCAL_AGENT_TOKEN' }, { status: 401 });
+  if (input.agentMode && input.databaseMode) return Response.json({ error: 'Режимы разработчика и базы данных нельзя включать одновременно' }, { status: 400 });
+  if (input.agentMode && !isCapabilityEnabled('developerMode')) {
+    return apiError(403, 'FEATURE_DISABLED', FEATURE_DISABLED_MESSAGES.developerMode);
+  }
+  if (input.databaseMode && !isCapabilityEnabled('databaseReadOnly')) {
+    return apiError(403, 'FEATURE_DISABLED', FEATURE_DISABLED_MESSAGES.databaseReadOnly);
+  }
+  if (input.databaseMode && !listDbConfigs().length) return Response.json({ error: 'Режим базы данных не настроен: добавьте AI_DB_LOCAL_* / AI_DB_REMOTE_* в .env.local и перезапустите приложение' }, { status: 400 });
 
   let chat = input.chatId ? getChat(input.chatId) : undefined;
   if (input.chatId && !chat) return Response.json({ error: 'Чат не найден' }, { status: 404 });
   if (!chat) chat = createChat(input.model);
-  try { await assertInstalledModel(input.model); } catch (error) { return Response.json({ error: error instanceof Error ? error.message : 'Выбранная модель недоступна' }, { status: 400 }); }
+  try { await assertCompletionModel(input.model); } catch (error) { return Response.json({ error: error instanceof Error ? error.message : 'Выбранная модель недоступна' }, { status: 400 }); }
+
+  let chatContext = EMPTY_CHAT_CONTEXT;
+  if (!input.agentMode && !input.databaseMode && (input.useMemory || input.useKnowledge)) {
+    try {
+      chatContext = await buildChatContextAsync(getAppDb(), {
+        query: input.content,
+        useMemory: input.useMemory,
+        useKnowledge: input.useKnowledge,
+        knowledgeMode: input.knowledgeMode,
+        contextWindow: input.context,
+        scope: input.contextScope,
+        projectId: input.contextScope === 'project' ? input.projectId ?? null : null,
+      });
+    } catch (error) {
+      if (error instanceof ChatContextError) {
+        return apiError(400, error.code, error.message);
+      }
+      if (error instanceof KnowledgeError) {
+        return knowledgeErrorResponse(error);
+      }
+      return apiError(500, 'CONTEXT_RETRIEVAL_FAILED', 'Не удалось получить контекст памяти или знаний. Сообщение не отправлено.');
+    }
+  }
 
   const previous = listMessages(chat.id);
   addMessage(chat.id, 'user', input.content);
   const rawHistory: OllamaMessage[] = [...previous, { role: 'user' as const, content: input.content }]
     .filter((message) => message.role !== 'system')
     .map((message) => ({ role: message.role, content: message.content }));
-  const history = fitMessages(rawHistory, promptTokenBudget(input.context));
+  const historyWithContext: OllamaMessage[] = chatContext.systemPrompt
+    ? [{ role: 'system', content: chatContext.systemPrompt }, ...rawHistory]
+    : rawHistory;
+  const history = fitMessages(historyWithContext, promptTokenBudget(input.context));
   updateChat(chat.id, { model: input.model });
 
   const upstreamAbort = new AbortController();
@@ -152,10 +268,15 @@ export async function POST(request: Request) {
     async start(controller) {
       let answer = '';
       try {
-        controller.enqueue(sse('meta', { chatId: chat!.id, model: input.model, agentMode: input.agentMode }));
+        controller.enqueue(sse('meta', { chatId: chat!.id, model: input.model, agentMode: input.agentMode, databaseMode: input.databaseMode }));
+        if (chatContext.info.enabled) controller.enqueue(sse('context', chatContext.info));
         if (input.agentMode) {
           controller.enqueue(sse('status', { message: 'Режим разработчика включён: осматриваю проект и выполняю разрешённые шаги.' }));
           answer = await runAgentAnswer(controller, history, input, upstreamAbort.signal);
+          for (let index = 0; index < answer.length; index += 80) controller.enqueue(sse('token', { token: answer.slice(index, index + 80) }));
+        } else if (input.databaseMode) {
+          controller.enqueue(sse('status', { message: 'Режим базы данных включён: доступ только на чтение. Модель изучает структуру и выполняет SELECT-запросы.' }));
+          answer = await runDatabaseAnswer(controller, history, input, upstreamAbort.signal);
           for (let index = 0; index < answer.length; index += 80) controller.enqueue(sse('token', { token: answer.slice(index, index + 80) }));
         } else {
           answer = await streamNormalAnswer(controller, history, input, upstreamAbort.signal);

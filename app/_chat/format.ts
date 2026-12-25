@@ -19,6 +19,7 @@ const RUN_STATUS_LABELS: Record<string, string> = {
   running: 'выполняется',
   waiting_for_clarification: 'ждут уточнений',
   completed: 'завершён',
+  blocked: 'заблокирован проверками',
   error: 'ошибка',
   stopped: 'остановлен',
 };

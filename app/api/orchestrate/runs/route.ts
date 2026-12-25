@@ -1,7 +1,10 @@
 import { allowedRoots } from '@/lib/agent-security';
 import { listRunJournals } from '@/lib/orchestrator-store';
+import { isErrorResponse, requireApiSession } from '@/lib/api-security';
 
-export async function GET() {
+export async function GET(request: Request) {
+  const auth = await requireApiSession(request);
+  if (isErrorResponse(auth)) return auth;
   try {
     const runs = await listRunJournals(allowedRoots()[0]);
     return Response.json(

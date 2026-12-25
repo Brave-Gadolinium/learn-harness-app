@@ -1,6 +1,4 @@
-import Database from 'better-sqlite3';
-import fs from 'node:fs';
-import path from 'node:path';
+import { getAppDb } from './app-db';
 
 export type Chat = {
   id: number;
@@ -19,32 +17,10 @@ export type ChatMessage = {
   createdAt: string;
 };
 
-const dataDir = path.join(process.cwd(), 'data');
-fs.mkdirSync(dataDir, { recursive: true });
-const sqlite = new Database(path.join(dataDir, 'local-assistant.sqlite'));
-sqlite.pragma('journal_mode = WAL');
-sqlite.exec(`
-  CREATE TABLE IF NOT EXISTS chats (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    title TEXT NOT NULL,
-    model TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-  );
-  CREATE TABLE IF NOT EXISTS messages (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
-    role TEXT NOT NULL CHECK(role IN ('user', 'assistant', 'system')),
-    content TEXT NOT NULL,
-    model TEXT,
-    created_at TEXT NOT NULL
-  );
-  CREATE INDEX IF NOT EXISTS messages_chat_time ON messages(chat_id, created_at, id);
-`);
-
 const now = () => new Date().toISOString();
 
 export function listChats(): Chat[] {
+  const sqlite = getAppDb();
   return sqlite.prepare(`
     SELECT id, title, model, created_at AS createdAt, updated_at AS updatedAt
     FROM chats ORDER BY updated_at DESC, id DESC
@@ -52,6 +28,7 @@ export function listChats(): Chat[] {
 }
 
 export function getChat(id: number): Chat | undefined {
+  const sqlite = getAppDb();
   return sqlite.prepare(`
     SELECT id, title, model, created_at AS createdAt, updated_at AS updatedAt
     FROM chats WHERE id = ?
@@ -59,6 +36,7 @@ export function getChat(id: number): Chat | undefined {
 }
 
 export function createChat(model: string, title = 'Новый чат'): Chat {
+  const sqlite = getAppDb();
   const timestamp = now();
   const result = sqlite.prepare(`
     INSERT INTO chats(title, model, created_at, updated_at) VALUES (?, ?, ?, ?)
@@ -67,6 +45,7 @@ export function createChat(model: string, title = 'Новый чат'): Chat {
 }
 
 export function updateChat(id: number, patch: { title?: string; model?: string }): Chat {
+  const sqlite = getAppDb();
   const current = getChat(id);
   if (!current) throw new Error('Чат не найден');
   const title = patch.title ?? current.title;
@@ -77,10 +56,12 @@ export function updateChat(id: number, patch: { title?: string; model?: string }
 }
 
 export function deleteChat(id: number): void {
+  const sqlite = getAppDb();
   sqlite.prepare('DELETE FROM chats WHERE id = ?').run(id);
 }
 
 export function listMessages(chatId: number): ChatMessage[] {
+  const sqlite = getAppDb();
   return sqlite.prepare(`
     SELECT id, chat_id AS chatId, role, content, model, created_at AS createdAt
     FROM messages WHERE chat_id = ? ORDER BY created_at ASC, id ASC
@@ -88,6 +69,7 @@ export function listMessages(chatId: number): ChatMessage[] {
 }
 
 export function addMessage(chatId: number, role: ChatMessage['role'], content: string, model?: string): ChatMessage {
+  const sqlite = getAppDb();
   const result = sqlite.prepare(`
     INSERT INTO messages(chat_id, role, content, model, created_at) VALUES (?, ?, ?, ?, ?)
   `).run(chatId, role, content, model ?? null, now());

@@ -1,10 +1,14 @@
-# Требует запуска PowerShell от имени администратора.
+# 0.9 Safety Preview: LAN-профиль заблокирован до реализации проверенного TLS reverse proxy (SEC-02).
+# Скрипт намеренно не вызывает Get-NetFirewallRule/New-NetFirewallRule/Set-NetFirewallRule и ничего не меняет.
 $ErrorActionPreference = 'Stop'
-$ruleName = 'Local Qwen Assistant - TCP 3010 - Private LAN'
-$existing = Get-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue
-if ($existing) {
-  Set-NetFirewallRule -DisplayName $ruleName -Enabled True -Action Allow -Direction Inbound -Profile Private -RemoteAddress LocalSubnet
-} else {
-  New-NetFirewallRule -DisplayName $ruleName -Group 'Local Qwen Assistant' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 3010 -Profile Private -RemoteAddress LocalSubnet | Out-Null
-}
-Write-Host "Firewall-разрешение включено: $ruleName" -ForegroundColor Green
+Write-Error @'
+LAN-доступ отключён в 0.9 Safety Preview.
+
+Причины:
+- приложение слушает только 127.0.0.1;
+- доверенный TLS reverse proxy и проверка клиентского сертификата ещё не реализованы и не приняты;
+- открывать HTTP-порт 3010 в LAN или пробрасывать 11434/worker нельзя.
+
+Правило firewall не создано и не изменено. Включать LAN-режим можно только после принятия A05 и docs/SECURITY.md.
+'@
+exit 1

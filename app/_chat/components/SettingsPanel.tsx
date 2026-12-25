@@ -1,6 +1,6 @@
 import { Settings2 } from 'lucide-react';
 import { formatBytes, formatDuration } from '../format';
-import type { Model } from '../types';
+import type { AuthCapabilities, Model } from '../types';
 
 type SettingsPanelProps = {
   models: Model[];
@@ -15,8 +15,19 @@ type SettingsPanelProps = {
   onOrchestratorModeChange: (checked: boolean) => void;
   agentMode: boolean;
   onAgentModeChange: (checked: boolean) => void;
-  agentToken: string;
-  onAgentTokenChange: (token: string) => void;
+  databaseMode: boolean;
+  onDatabaseModeChange: (checked: boolean) => void;
+  useMemory: boolean;
+  onUseMemoryChange: (checked: boolean) => void;
+  useKnowledge: boolean;
+  onUseKnowledgeChange: (checked: boolean) => void;
+  knowledgeMode: 'lexical' | 'hybrid';
+  onKnowledgeModeChange: (mode: 'lexical' | 'hybrid') => void;
+  contextScope: 'global' | 'project';
+  onContextScopeChange: (scope: 'global' | 'project') => void;
+  contextProjectId: string;
+  onContextProjectIdChange: (projectId: string) => void;
+  capabilities: AuthCapabilities;
   agentStepCount: number;
   agentElapsedMs: number;
   agentStatus: string;
@@ -35,12 +46,30 @@ export default function SettingsPanel({
   onOrchestratorModeChange,
   agentMode,
   onAgentModeChange,
-  agentToken,
-  onAgentTokenChange,
+  databaseMode,
+  onDatabaseModeChange,
+  useMemory,
+  onUseMemoryChange,
+  useKnowledge,
+  onUseKnowledgeChange,
+  knowledgeMode,
+  onKnowledgeModeChange,
+  contextScope,
+  onContextScopeChange,
+  contextProjectId,
+  onContextProjectIdChange,
+  capabilities,
   agentStepCount,
   agentElapsedMs,
   agentStatus,
 }: SettingsPanelProps) {
+  const contextScopeDisabled = streaming || databaseMode || (!useMemory && !useKnowledge);
+  const knowledgeModeDisabled = streaming || databaseMode || agentMode || !useKnowledge;
+  const selectedModelInfo = models.find((model) => model.name === selectedModel);
+  const modelCapabilities = selectedModelInfo && Array.isArray(selectedModelInfo.capabilities)
+    ? selectedModelInfo.capabilities
+    : null;
+  const lacksCompletion = modelCapabilities !== null && modelCapabilities.length > 0 && !modelCapabilities.includes('completion');
   return (
     <section className="settings-card">
       <div className="settings-title">
@@ -63,6 +92,18 @@ export default function SettingsPanel({
               <option value={selectedModel}>{selectedModel} (не установлена)</option>
             )}
           </select>
+          {modelCapabilities !== null ? (
+            <span className={`model-capabilities${lacksCompletion ? ' is-warning' : ''}`}>
+              {modelCapabilities.length > 0
+                ? `Возможности (Ollama /api/show): ${modelCapabilities.join(', ')}.`
+                : 'Ollama /api/show не перечислил возможности модели.'}
+              {lacksCompletion ? ' Генерация текста (completion) не заявлена — чат с этой моделью будет отклонён.' : ''}
+            </span>
+          ) : selectedModelInfo?.capabilityError ? (
+            <span className="model-capabilities is-warning">
+              Возможности модели не определены: {selectedModelInfo.capabilityError}. Чат не блокируется, совместимость не подтверждена.
+            </span>
+          ) : null}
         </label>
         <label>
           Температура <output>{temperature.toFixed(1)}</output>
@@ -93,11 +134,15 @@ export default function SettingsPanel({
             type="checkbox"
             checked={orchestratorMode}
             onChange={(event) => onOrchestratorModeChange(event.target.checked)}
-            disabled={streaming}
+            disabled={streaming || !capabilities.orchestratorExecution}
           />
           <span>
             <b>Оркестратор production-задач</b>
-            <small>Аналитик, архитектор, разработчик, тестировщик, ревьюер и релиз работают по очереди.</small>
+            <small>
+              {capabilities.orchestratorExecution
+                ? 'Аналитик, архитектор, разработчик, тестировщик, ревьюер и релиз работают по очереди.'
+                : 'Отключён в 0.9 Safety Preview: независимые проверки и изолированный runtime ещё не подтверждены.'}
+            </small>
           </span>
         </label>
         <label className="agent-toggle">
@@ -105,33 +150,123 @@ export default function SettingsPanel({
             type="checkbox"
             checked={agentMode}
             onChange={(event) => onAgentModeChange(event.target.checked)}
-            disabled={streaming}
+            disabled={streaming || !capabilities.developerMode}
           />
           <span>
             <b>Режим разработчика</b>
-            <small>Один агент работает с файлами и терминалом до завершения задачи.</small>
+            <small>
+              {capabilities.developerMode
+                ? 'Один агент работает с файлами и терминалом до завершения задачи.'
+                : 'Отключён в 0.9 Safety Preview: host-исполнитель команд и записи недоступен без изолированного runtime.'}
+            </small>
           </span>
         </label>
-        {(agentMode || orchestratorMode) && (
-          <label className="agent-token-field">
-            LOCAL_AGENT_TOKEN
-            <input
-              type="password"
-              value={agentToken}
-              onChange={(event) => onAgentTokenChange(event.target.value)}
-              placeholder="Введите токен из .env.local"
-              autoComplete="off"
-              disabled={streaming}
-            />
+        <label className="agent-toggle">
+          <input
+            type="checkbox"
+            checked={databaseMode}
+            onChange={(event) => onDatabaseModeChange(event.target.checked)}
+            disabled={streaming || !capabilities.databaseReadOnly}
+          />
+          <span>
+            <b>База данных (только чтение)</b>
+            <small>
+              {capabilities.databaseReadOnly
+                ? 'Явно включённый локальный preview: только локальный источник из белого списка, запросы только на чтение. Не является подтверждённой готовностью DB-01..05.'
+                : 'Отключено в 0.9 Safety Preview. Удалённые источники и запись недоступны; локальный preview требует отдельного opt-in.'}
+            </small>
+          </span>
+        </label>
+        <label className="agent-toggle">
+          <input
+            type="checkbox"
+            checked={useMemory}
+            onChange={(event) => onUseMemoryChange(event.target.checked)}
+            disabled={streaming || databaseMode}
+          />
+          <span>
+            <b>Память в ответах{contextScope === 'project' ? ' (проект + глобальные)' : ' (глобальная)'}</b>
+            <small>
+              {contextScope === 'project'
+                ? 'В обычный чат добавляются активные подтверждённые глобальные факты и факты выбранного проекта. Предложенные, удалённые, просроченные, sensitive-записи и чужие проекты не используются. По умолчанию выключено.'
+                : 'В обычный чат добавляются только активные подтверждённые глобальные факты. Предложенные, удалённые, просроченные и sensitive-записи не используются. По умолчанию выключено.'}
+            </small>
+          </span>
+        </label>
+        <label className="agent-toggle">
+          <input
+            type="checkbox"
+            checked={useKnowledge}
+            onChange={(event) => onUseKnowledgeChange(event.target.checked)}
+            disabled={streaming || databaseMode}
+          />
+          <span>
+            <b>Поиск по локальным знаниям</b>
+            <small>
+              {contextScope === 'project'
+                ? 'Поиск по глобальной базе знаний и выбранному проекту: только нечувствительные фрагменты, ссылки [K1] в ответе. Работает только в обычном чате; источник считается недоверенными данными. Режим поиска выбирается ниже; гибридный режим требует локальной модели эмбеддингов. По умолчанию выключено.'
+                : 'Поиск по глобальной базе знаний: только нечувствительные фрагменты, ссылки [K1] в ответе. Работает только в обычном чате; источник считается недоверенными данными. Режим поиска выбирается ниже; гибридный режим требует локальной модели эмбеддингов. По умолчанию выключено.'}
+            </small>
+          </span>
+        </label>
+        <div className="context-scope" data-has-project={contextScope === 'project' ? 'true' : 'false'}>
+          <label>
+            Режим поиска знаний в чате
+            <select
+              value={knowledgeMode}
+              onChange={(event) => onKnowledgeModeChange(event.target.value === 'hybrid' ? 'hybrid' : 'lexical')}
+              disabled={knowledgeModeDisabled}
+            >
+              <option value="lexical">Лексический (FTS5)</option>
+              <option value="hybrid">Гибридный (FTS5 + локальные эмбеддинги)</option>
+            </select>
           </label>
-        )}
-        {(agentMode || orchestratorMode) && (
+          <label>
+            Область памяти и знаний
+            <select
+              value={contextScope}
+              onChange={(event) => onContextScopeChange(event.target.value === 'project' ? 'project' : 'global')}
+              disabled={contextScopeDisabled}
+            >
+              <option value="global">Глобальная</option>
+              <option value="project">Проект (+ глобальные)</option>
+            </select>
+          </label>
+          {contextScope === 'project' && (
+            <label>
+              ID проекта
+              <input
+                type="text"
+                value={contextProjectId}
+                onChange={(event) => onContextProjectIdChange(event.target.value)}
+                maxLength={200}
+                placeholder="например, project-a"
+                autoComplete="off"
+                spellCheck={false}
+                disabled={contextScopeDisabled}
+              />
+            </label>
+          )}
+          {useKnowledge && knowledgeMode === 'hybrid' && (
+            <small className="context-scope-hint">
+              Гибридный режим запрашивает эмбеддинг запроса у локального Ollama (модель из KNOWLEDGE_EMBEDDING_MODEL) и объединяет его с FTS5. Если модель не настроена или сервис недоступен, сообщение не отправляется — тихого перехода на лексический поиск нет.
+            </small>
+          )}
+          <small className="context-scope-hint">
+            {!useMemory && !useKnowledge
+              ? 'Сначала включите память или поиск по знаниям, затем выберите область.'
+              : contextScope === 'project'
+                ? 'В контекст попадут только глобальные записи и записи указанного проекта; другие проекты и sensitive-данные не используются.'
+                : 'В контекст попадут только глобальные записи; проектные записи недоступны, пока выбрана глобальная область.'}
+          </small>
+        </div>
+        {(agentMode || orchestratorMode || databaseMode) && (
           <div className="agent-runtime">
             <span>{agentStepCount ? `Шагов: ${agentStepCount}` : 'Готов к задаче'}</span>
             <span>Время: {formatDuration(agentElapsedMs)}</span>
           </div>
         )}
-        {(agentMode || orchestratorMode) && agentStatus && <div className="agent-status">{agentStatus}</div>}
+        {(agentMode || orchestratorMode || databaseMode) && agentStatus && <div className="agent-status">{agentStatus}</div>}
       </div>
     </section>
   );

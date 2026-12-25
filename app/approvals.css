@@ -1,0 +1,33 @@
+.approvals-board .jobs-layout{margin-top:12px}
+.approvals-summary{font-size:11px;color:var(--muted);line-height:1.5}
+.approval-filters{display:flex;flex-wrap:wrap;gap:6px;margin-top:14px}
+.approval-filter{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--line);border-radius:20px;background:var(--panel-2);color:var(--muted);padding:6px 9px;font-size:10px;font-weight:800}
+.approval-filter span{font-size:9px;opacity:.8}
+.approval-filter:hover{border-color:var(--accent);color:var(--accent)}
+.approval-filter.active{border-color:var(--accent);background:var(--accent-soft);color:var(--accent)}
+.approval-row{display:flex;align-items:center;gap:8px;width:100%;border:1px solid transparent;border-radius:9px;background:transparent;color:var(--text);padding:8px;text-align:left}
+.approval-row:hover{border-color:var(--line);background:var(--panel)}
+.approval-row.active{border-color:var(--accent);background:var(--panel)}
+.approval-row .job-row-main{min-width:0;flex:1}
+.approval-row .job-row-main b,.approval-row .job-row-main small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.approval-row .job-row-main b{font-size:11px}
+.approval-row .job-row-main small{font-size:9px;color:var(--muted);margin-top:3px}
+.approval-dot.pending{background:#c1913e}
+.approval-dot.approved,.approval-dot.consumed{background:var(--green)}
+.approval-dot.denied,.approval-dot.expired,.approval-dot.revoked{background:#b4544d}
+.approval-badge.pending{color:#a27830;border-color:currentColor}
+.approval-badge.approved,.approval-badge.consumed{color:var(--green);border-color:currentColor}
+.approval-badge.denied,.approval-badge.expired,.approval-badge.revoked{color:#b4544d;border-color:currentColor}
+.approval-detail-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
+.approval-detail-head h3{margin:6px 0 0;font-size:15px;letter-spacing:-.2px}
+.approval-expired-note{margin-top:12px;border-radius:10px;padding:10px 12px;background:#fff4e2;color:#9d6d2d;font-size:11px;line-height:1.55}
+.approval-binding{margin-top:12px;display:grid;gap:4px;min-width:0}
+.approval-binding span{font-size:9px;text-transform:uppercase;letter-spacing:.8px;color:var(--muted);font-weight:800}
+.approval-binding code{display:block;font-size:10px;line-height:1.5;color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:7px;padding:7px 8px;overflow-wrap:anywhere}
+.approval-section-title{margin:14px 0 0;font-size:11px;color:var(--text)}
+.approval-consequences{margin:7px 0 0;padding-left:18px;font-size:11px;line-height:1.6;overflow-wrap:anywhere}
+.approval-affected{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.approval-affected code{font-size:10px;background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:4px 7px;overflow-wrap:anywhere;max-width:100%}
+.job-action.approve:hover{border-color:var(--green);color:var(--green)}
+.approvals-board .jobs-detail .jobs-empty{margin-top:10px}
+@media(max-width:760px){.approval-detail-head{flex-direction:column}.approval-filters{gap:5px}}

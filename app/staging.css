@@ -1,0 +1,43 @@
+.staging-board .jobs-layout{margin-top:12px}
+.staging-board .jobs-meta code{overflow-wrap:anywhere}
+.staging-row .job-row-main b{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.staging-section-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:14px;flex-wrap:wrap}
+.staging-section-head h4,.staging-apply h4{display:flex;align-items:center;gap:6px;margin:0;font-size:11px}
+.staging-section-head h4 svg,.staging-apply h4 svg{color:var(--accent);flex:none}
+.staging-section-head h4 span{color:var(--muted);font-size:10px;font-weight:600}
+.staging-diff-hash{font-size:9px;color:var(--muted);overflow-wrap:anywhere}
+.staging-diff-list{list-style:none;margin:9px 0 0;padding:0;display:grid;gap:6px;max-height:260px;overflow:auto}
+.staging-diff-button{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:8px;width:100%;border:1px solid var(--line);border-radius:9px;background:var(--panel);color:var(--text);padding:8px 9px;text-align:left}
+.staging-diff-button:hover{border-color:var(--accent)}
+.staging-diff-button:disabled{opacity:.55;cursor:not-allowed}
+.staging-diff-button code{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:10px;color:var(--text)}
+.staging-diff-button small{color:var(--muted);font-size:9px;white-space:nowrap}
+.staging-change-badge{display:inline-block;border-radius:20px;padding:3px 7px;font-size:9px;font-weight:800;white-space:nowrap}
+.staging-change-badge.added{background:#e8f7ef;color:#257a56}
+.staging-change-badge.modified{background:#fff4e2;color:#9d6d2d}
+.staging-change-badge.deleted{background:#fff0ee;color:#a64a43}
+.staging-editor{margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}
+.staging-editor .memory-field{margin-top:10px}
+.staging-editor .memory-field input,.staging-editor .memory-field textarea{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:10px}
+.staging-editor .memory-field textarea{min-height:150px;tab-size:2}
+.staging-editor-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:10px}
+.staging-save{width:auto;margin:0}
+.staging-apply{margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}
+.staging-hint{margin:7px 0 0;font-size:10px;line-height:1.6;color:var(--muted);overflow-wrap:anywhere}
+.staging-hint code{font-size:9px}
+.staging-approval{display:grid;gap:6px;margin-top:9px;padding:10px;border:1px solid var(--line);border-radius:9px;background:var(--panel);font-size:11px;line-height:1.55;min-width:0}
+.staging-approval.pending{border-color:#d9bd86}
+.staging-approval.approved{border-color:#8cc9aa}
+.staging-approval b{font-size:11px;overflow-wrap:anywhere}
+.staging-approval code{font-size:9px;color:var(--muted);overflow-wrap:anywhere}
+.staging-approval .job-action,.staging-apply-button{justify-self:start;width:auto;margin:0}
+.staging-apply-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:10px}
+.staging-discard-button:hover{border-color:#b4544d;color:#b4544d}
+.staging-board .jobs-empty{margin-top:8px}
+@media(max-width:760px){
+  .staging-diff-button{grid-template-columns:auto minmax(0,1fr)}
+  .staging-diff-button small{grid-column:2;white-space:normal}
+}
+.staging-rollback{display:grid;gap:8px;justify-items:start;margin-top:10px;padding:10px;border:1px solid var(--line);border-radius:9px;background:var(--panel);min-width:0}
+.staging-rollback .staging-hint{margin:0}
+.staging-rollback-button{width:auto;margin:0}

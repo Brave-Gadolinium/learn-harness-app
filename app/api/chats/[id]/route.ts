@@ -1,9 +1,13 @@
 import { z } from 'zod';
 import { deleteChat, getChat, listMessages } from '@/lib/chat-db';
+import { isErrorResponse, requireApiSession } from '@/lib/api-security';
 
 const idSchema = z.coerce.number().int().positive();
+type ChatRouteContext = { params: Promise<{ id: string }> };
 
-export async function GET(_request: Request, context: RouteContext<'/api/chats/[id]'>) {
+export async function GET(request: Request, context: ChatRouteContext) {
+  const auth = await requireApiSession(request);
+  if (isErrorResponse(auth)) return auth;
   const { id: rawId } = await context.params;
   const id = idSchema.safeParse(rawId);
   if (!id.success) return Response.json({ error: 'Некорректный id чата' }, { status: 400 });
@@ -12,7 +16,9 @@ export async function GET(_request: Request, context: RouteContext<'/api/chats/[
   return Response.json({ chat, messages: listMessages(id.data) }, { headers: { 'cache-control': 'no-store' } });
 }
 
-export async function DELETE(_request: Request, context: RouteContext<'/api/chats/[id]'>) {
+export async function DELETE(request: Request, context: ChatRouteContext) {
+  const auth = await requireApiSession(request);
+  if (isErrorResponse(auth)) return auth;
   const { id: rawId } = await context.params;
   const id = idSchema.safeParse(rawId);
   if (!id.success) return Response.json({ error: 'Некорректный id чата' }, { status: 400 });

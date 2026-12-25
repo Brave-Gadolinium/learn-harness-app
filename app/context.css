@@ -1,0 +1,49 @@
+.context-note{
+  margin:-8px 0 18px;
+  padding:10px 13px;
+  border-radius:10px;
+  border:1px solid var(--line);
+  background:var(--accent-soft);
+  color:var(--text);
+  font-size:11px;
+  line-height:1.5;
+}
+
+.context-scope{
+  margin-top:12px;
+  padding:12px;
+  border:1px dashed var(--line);
+  border-radius:10px;
+  background:var(--panel-2);
+  display:grid;
+  grid-template-columns:minmax(160px, 1fr) minmax(160px, 1.2fr);
+  gap:10px 12px;
+  align-items:end;
+}
+.context-scope[data-has-project="false"]{
+  grid-template-columns:1fr;
+}
+.context-scope label{
+  display:grid;
+  gap:6px;
+  color:var(--muted);
+  font-size:10px;
+  font-weight:800;
+}
+.context-scope select,
+.context-scope input{
+  width:100%;
+  height:34px;
+  border:1px solid var(--line);
+  border-radius:8px;
+  background:var(--panel);
+  color:var(--text);
+  padding:0 8px;
+  font-size:11px;
+}
+.context-scope-hint{
+  grid-column:1 / -1;
+  color:var(--muted);
+  font-size:10px;
+  line-height:1.5;
+}

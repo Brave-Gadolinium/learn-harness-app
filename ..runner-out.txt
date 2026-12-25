@@ -1,0 +1,26 @@
+
+> learn-harness-app@0.1.0 test:runner
+> node --import tsx --test tests/runner/*.test.ts
+
+✔ ORC-03: реальный WSL2+bubblewrap harness проверяет unittest на точном снимке и выдаёт completed только с PASS-ревью (1010.6371ms)
+✔ ORC-03/worker: evaluation job реально проходит WSL2+bubblewrap и завершается только после PASS-ревью целостности (657.5765ms)
+✔ TOOL-JOB/worker: approval-backed workspace.apply реально применяет diff через worker (222.9924ms)
+✔ TOOL-JOB/worker: approval-backed sandbox.execute реально проходит WSL2+bubblewrap (650.9956ms)
+✔ SPIKE-001: backend выключен без явной конфигурации владельца (0.999ms)
+✔ SPIKE-001: WSL2+bubblewrap self-test и реальные границы изоляции (1515.7368ms)
+✔ SPIKE-001: exit code и stderr передаются без подмены успехом (803.5969ms)
+✔ SPIKE-001: вывод ограничивается по размеру с признаком truncated (298.2342ms)
+✔ SPIKE-001: MemoryMax убивает превысивший лимит процесс (714.1486ms)
+✔ SPIKE-001: таймаут останавливает дерево процессов и подтверждает очистку (1580.4426ms)
+✔ SPIKE-001: AbortSignal отменяет выполнение и не оставляет процессов (957.2946ms)
+✔ SPIKE-001: запрещённый executable и недопустимый cwd отклоняются до запуска (1.7817ms)
+✔ SPIKE-001: toWslPath принимает только локальный буквенный диск (0.2221ms)
+✔ TOOLS+RUNNER: stage -> approval -> apply -> sandbox.execute в реальном WSL2+bubblewrap (722.7572ms)
+ℹ tests 14
+ℹ suites 0
+ℹ pass 14
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 6921.0226

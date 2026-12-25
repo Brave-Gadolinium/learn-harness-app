@@ -1,11 +1,14 @@
 import { z } from 'zod';
 import { addMessage, createChat, getChat, listMessages, renameFromFirstPrompt, updateChat } from '@/lib/chat-db';
-import { allowedRoots, listAgentFiles, readAgentFile, runAgentCommand, verifyAgentToken, writeAgentFile } from '@/lib/agent-security';
+import { allowedRoots, listAgentFiles, readAgentFile, runAgentCommand, writeAgentFile } from '@/lib/agent-security';
 import { configuredModel, listOllamaModels, ollamaBaseUrl } from '@/lib/ollama';
 import { createInitialRun, nextStageAfter, parseReviewVerdict, pendingStageIndex, prepareRunForRetry, stageDefinition, type CommandCheck, type OrchestrationRole, type OrchestrationRun } from '@/lib/orchestrator';
 import { loadRunJournal, saveRunJournal } from '@/lib/orchestrator-store';
+import { evaluateOrchestrationCompletion } from '@/lib/orchestrator-gate';
 import { bootstrapMessages, callOllamaOnce, extractToolCalls, parseToolArguments, requiredToolsForRole, requiresToolsForRole, stagePrompt, stageSystemPrompt, toolsForRole, type OllamaMessage } from '@/lib/orchestrator-runtime';
 import { clipText, fitMessages, promptTokenBudget, TOOL_RESULT_LIMIT } from '@/lib/context-budget';
+import { apiError, isErrorResponse, requireApiSession } from '@/lib/api-security';
+import { FEATURE_DISABLED_MESSAGES, isCapabilityEnabled } from '@/lib/feature-flags';
 
 const inputSchema = z.object({
   chatId: z.number().int().positive().nullable().optional(),
@@ -14,7 +17,6 @@ const inputSchema = z.object({
   model: z.string().trim().min(1).max(120).default(configuredModel),
   temperature: z.number().min(0).max(2).default(0.7),
   context: z.number().int().min(1024).max(32768).default(8192),
-  agentToken: z.string().max(200).nullable().optional(),
   action: z.enum(['retry']).nullable().optional(),
   stage: z.enum(['analyst', 'architect', 'developer', 'tester', 'reviewer', 'release']).nullable().optional(),
 });
@@ -151,10 +153,14 @@ async function runStage(
 }
 
 export async function POST(request: Request) {
+  const auth = await requireApiSession(request);
+  if (isErrorResponse(auth)) return auth;
+  if (!isCapabilityEnabled('orchestratorExecution')) {
+    return apiError(403, 'FEATURE_DISABLED', FEATURE_DISABLED_MESSAGES.orchestratorExecution);
+  }
   const parsed = inputSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return Response.json({ error: parsed.error.issues[0]?.message || 'Некорректный запрос' }, { status: 400 });
   const input = parsed.data;
-  if (!verifyAgentToken(input.agentToken ?? undefined)) return Response.json({ error: 'Оркестратор заблокирован: неверный LOCAL_AGENT_TOKEN' }, { status: 401 });
   const workspaceRoot = allowedRoots()[0];
   let chat = input.chatId ? getChat(input.chatId) : undefined;
   if (input.chatId && !chat) return Response.json({ error: 'Чат не найден' }, { status: 404 });
@@ -228,18 +234,27 @@ export async function POST(request: Request) {
           index += 1;
         }
         if (run!.status !== 'waiting_for_clarification') {
-          run!.status = 'completed';
-          run!.currentStage = null;
-          addRunEvent(run!, { at: new Date().toISOString(), type: 'status', message: 'Production pipeline завершён.' });
-          emit('status', { message: 'Все этапы завершены. Формирую итоговый ответ.' });
+          const gate = evaluateOrchestrationCompletion(run!);
+          const completed = gate.status === 'completed';
+          run!.status = completed ? 'completed' : 'blocked';
+          run!.currentStage = completed ? null : gate.blockingStage;
+          if (completed) {
+            addRunEvent(run!, { at: new Date().toISOString(), type: 'status', message: 'Production pipeline завершён: обязательные проверки и ревью подтверждены.' });
+            emit('status', { message: 'Все этапы завершены и подтверждены проверками. Формирую итоговый ответ.' });
+          } else {
+            const details = gate.reasons.join(' ');
+            addRunEvent(run!, { at: new Date().toISOString(), type: 'status', stage: gate.blockingStage ?? undefined, message: `Запуск заблокирован строгими quality gates: ${details}` });
+            emit('status', { message: `Запуск не принят строгими quality gates: ${details} Повторите этап после исправления.` });
+          }
         }
+        const accepted = run!.status === 'completed';
         await saveRunJournal(workspaceRoot, run!);
-        if (finalAnswer.trim()) {
+        if (accepted && finalAnswer.trim()) {
           addMessage(chat!.id, 'assistant', finalAnswer, input.model);
           for (let index = 0; index < finalAnswer.length; index += 100) emit('token', { token: finalAnswer.slice(index, index + 100) });
         }
-        if (previous.length === 0) renameFromFirstPrompt(chat!.id, input.content);
-        emit('done', { chatId: chat!.id, runId, status: run!.status, waitingForClarification: run!.status === 'waiting_for_clarification', saved: Boolean(finalAnswer.trim()), stopped: false });
+        if (accepted && previous.length === 0) renameFromFirstPrompt(chat!.id, input.content);
+        emit('done', { chatId: chat!.id, runId, status: run!.status, waitingForClarification: run!.status === 'waiting_for_clarification', saved: accepted && Boolean(finalAnswer.trim()), stopped: false });
       } catch (error) {
         const stopped = upstreamAbort.signal.aborted || request.signal.aborted;
         run!.status = stopped ? 'stopped' : 'error';
