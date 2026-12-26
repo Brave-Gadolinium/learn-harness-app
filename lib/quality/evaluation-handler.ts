@@ -14,6 +14,11 @@ import { QualitySnapshotError } from "./snapshot";
 import type { ReleaseDecision, ReviewEvidence } from "../release-gate";
 import { EVIDENCE_REVIEWER_ID, reviewQualityEvidence } from "./evidence";
 import { QualityArtifactCryptoError } from "./artifact-crypto";
+import {
+  QUALITY_ARTIFACT_PASSPHRASE_FILE_ENV,
+  SecretFileError,
+  resolvePassphraseSource,
+} from "../secret-file";
 
 /**
  * Worker-handler независимой проверки staging-дерева.
@@ -35,7 +40,7 @@ const ALLOWED_INPUT_KEYS = new Set(["action", "stagingId", "profileId"]);
 export type QualityEvaluationHandlerOptions = {
   runner?: QualityRunner;
   now?: () => number;
-  /** Opt-in фраза для шифрования артефактов; по умолчанию читается QUALITY_ARTIFACT_PASSPHRASE. */
+  /** Opt-in фраза для шифрования артефактов; по умолчанию читается QUALITY_ARTIFACT_PASSPHRASE или файл из QUALITY_ARTIFACT_PASSPHRASE_FILE (обычный текст либо DPAPI CurrentUser). */
   artifactPassphrase?: string;
 };
 
@@ -121,10 +126,23 @@ export function createQualityEvaluationHandler(options: QualityEvaluationHandler
       checkpoint: { stagingId: input.stagingId, profileId: profile.id },
     });
 
-    const artifactPassphrase =
-      options.artifactPassphrase !== undefined
-        ? options.artifactPassphrase
-        : process.env.QUALITY_ARTIFACT_PASSPHRASE || undefined;
+    let artifactPassphrase: string | undefined;
+    try {
+      artifactPassphrase =
+        options.artifactPassphrase !== undefined
+          ? options.artifactPassphrase
+          : resolvePassphraseSource(
+              process.env,
+              "QUALITY_ARTIFACT_PASSPHRASE",
+              QUALITY_ARTIFACT_PASSPHRASE_FILE_ENV,
+              { emptyValueMeansUnset: true },
+            )?.value;
+    } catch (error) {
+      if (error instanceof SecretFileError) {
+        return blocked(`QUALITY_HARNESS_${error.code}`, error.message);
+      }
+      throw error;
+    }
     let verification: QualityVerification;
     try {
       verification = await runQualityVerification({

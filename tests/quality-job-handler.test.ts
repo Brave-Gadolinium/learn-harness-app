@@ -409,3 +409,64 @@ test("evaluation handler: artifactPassphrase шифрует артефакты, 
     fixture.cleanup();
   }
 });
+
+test("evaluation handler: QUALITY_ARTIFACT_PASSPHRASE_FILE шифрует артефакты и блокирует при недоступном файле", async () => {
+  const fixture = createFixture();
+  const previousPassphrase = process.env.QUALITY_ARTIFACT_PASSPHRASE;
+  const previousFile = process.env.QUALITY_ARTIFACT_PASSPHRASE_FILE;
+  try {
+    const passphraseFile = path.join(fixture.root, "quality-passphrase.txt");
+    fs.writeFileSync(passphraseFile, "quality-file-passphrase-2026\n", "utf8");
+    delete process.env.QUALITY_ARTIFACT_PASSPHRASE;
+    process.env.QUALITY_ARTIFACT_PASSPHRASE_FILE = passphraseFile;
+    const { runner, calls } = makeRunner(() => ({
+      exitCode: 0,
+      stdout: "FILE-PHRASE-SECRET-42",
+    }));
+    createEvaluationJob(
+      fixture,
+      { action: "verify-staging", stagingId: fixture.stagingId, profileId: "python-unittest" },
+      "quality-file-passphrase",
+    );
+    const job = await runWorkerOnce(fixture.db, {
+      workerId: "quality-test",
+      handlers: handlersWith(runner),
+    });
+    assert.equal(job?.status, "completed");
+    assert.equal(job?.errorCode, null);
+    assert.equal(calls.length, 1);
+    const result = job?.result as {
+      verification: { checks: Array<{ outputArtifactId: string }> };
+    };
+    const artifactPath = path.join(
+      fixture.dataDir,
+      "quality-artifacts",
+      `${result.verification.checks[0].outputArtifactId}.json`,
+    );
+    const raw = fs.readFileSync(artifactPath, "utf8");
+    const envelope = JSON.parse(raw) as { kind: string };
+    assert.equal(envelope.kind, "quality-check-output-encrypted");
+    assert.equal(raw.includes("FILE-PHRASE-SECRET-42"), false);
+
+    process.env.QUALITY_ARTIFACT_PASSPHRASE_FILE = path.join(fixture.root, "missing.txt");
+    const missingRunner = makeRunner(() => ({ exitCode: 0 }));
+    createEvaluationJob(
+      fixture,
+      { action: "verify-staging", stagingId: fixture.stagingId, profileId: "python-unittest" },
+      "quality-missing-passphrase-file",
+    );
+    const blocked = await runWorkerOnce(fixture.db, {
+      workerId: "quality-test",
+      handlers: handlersWith(missingRunner.runner),
+    });
+    assert.equal(blocked?.status, "blocked");
+    assert.equal(blocked?.errorCode, "QUALITY_HARNESS_SECRET_FILE_UNREADABLE");
+    assert.equal(missingRunner.calls.length, 0);
+  } finally {
+    if (previousPassphrase === undefined) delete process.env.QUALITY_ARTIFACT_PASSPHRASE;
+    else process.env.QUALITY_ARTIFACT_PASSPHRASE = previousPassphrase;
+    if (previousFile === undefined) delete process.env.QUALITY_ARTIFACT_PASSPHRASE_FILE;
+    else process.env.QUALITY_ARTIFACT_PASSPHRASE_FILE = previousFile;
+    fixture.cleanup();
+  }
+});

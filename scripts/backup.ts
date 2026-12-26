@@ -1,4 +1,9 @@
 import { BackupError, createBackup, restoreBackup } from "../lib/backup";
+import {
+  BACKUP_PASSPHRASE_FILE_ENV,
+  SecretFileError,
+  resolvePassphraseSource,
+} from "../lib/secret-file";
 
 const USAGE = [
   "Использование:",
@@ -6,7 +11,7 @@ const USAGE = [
   "  npm run db:restore -- --confirm <path-to-backup.sqlite>",
   "",
   "Каталог данных берётся из APP_DATA_DIR (иначе ./data).",
-  "Шифрование копии (AES-256-GCM + scrypt) включается флагом --encrypt; парольная фраза — BACKUP_PASSPHRASE (не менее 12 символов).",
+  "Шифрование копии (AES-256-GCM + scrypt) включается флагом --encrypt; парольная фраза — BACKUP_PASSPHRASE (не менее 12 символов) или путь к обычному/DPAPI-файлу в BACKUP_PASSPHRASE_FILE.",
   "Для восстановления зашифрованной копии также нужна BACKUP_PASSPHRASE; без флага --encrypt копия остаётся открытой.",
   "Восстановление выполняется только при остановленных приложении и worker.",
 ].join("\n");
@@ -34,9 +39,13 @@ async function main(): Promise<void> {
         fail(`Неизвестный аргумент: ${arg}\n\n${USAGE}`);
       }
     }
-    const passphrase = encrypt ? process.env.BACKUP_PASSPHRASE : undefined;
-    if (encrypt && passphrase === undefined) {
-      fail("Для --encrypt задайте парольную фразу в BACKUP_PASSPHRASE (не менее 12 символов).");
+    let passphrase: string | undefined;
+    if (encrypt) {
+      const resolved = resolvePassphraseSource(process.env, "BACKUP_PASSPHRASE", BACKUP_PASSPHRASE_FILE_ENV);
+      if (resolved === null) {
+        fail("Для --encrypt задайте парольную фразу в BACKUP_PASSPHRASE или путь в BACKUP_PASSPHRASE_FILE (не менее 12 символов).");
+      }
+      passphrase = resolved.value;
     }
     const result = await createBackup(undefined, {
       keep,
@@ -77,7 +86,11 @@ async function main(): Promise<void> {
         "Восстановление заменяет текущую БД. Остановите приложение и worker, затем повторите с флагом --confirm.",
       );
     }
-    const passphrase = process.env.BACKUP_PASSPHRASE;
+    const passphrase = resolvePassphraseSource(
+      process.env,
+      "BACKUP_PASSPHRASE",
+      BACKUP_PASSPHRASE_FILE_ENV,
+    )?.value;
     const result = await restoreBackup(file, {
       ...(passphrase !== undefined ? { passphrase } : {}),
     });
@@ -96,6 +109,8 @@ async function main(): Promise<void> {
 
 main().catch((error: unknown) => {
   if (error instanceof BackupError) {
+    console.error(`[${error.code}] ${error.message}`);
+  } else if (error instanceof SecretFileError) {
     console.error(`[${error.code}] ${error.message}`);
   } else {
     console.error("Не удалось выполнить операцию резервного копирования.");

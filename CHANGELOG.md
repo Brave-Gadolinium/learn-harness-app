@@ -1,6 +1,54 @@
 # Changelog
 
-## [0.9.1-audit-key-dpapi-preview] — 2026-12-25
+## [0.9.1-local-modes-enabled] — 2026-12-25
+
+### Изменено
+
+- `lib/feature-flags.ts`: локальные режимы «Разработчик», «Оркестратор production-задач» и «База данных (только чтение)» включены по умолчанию (`developerMode`, `orchestratorExecution`, `databaseReadOnly`); отключаются явными `AI_DEVELOPER_MODE_ENABLED=false`, `AI_ORCHESTRATOR_ENABLED=false`, `AI_DB_LOCAL_READONLY_PREVIEW=false` (также `0`). Удалённый MySQL и LAN всегда выключены.
+- `app/_chat/components/SettingsPanel.tsx`, `app/page.tsx`: тексты для включённых режимов предупреждают, что чтение/запись файлов и команды выполняются на этом компьютере в разрешённых папках без отдельного sandbox, а БД — только локальный источник из белого списка, только чтение; тексты отказа при аварийных флагах обновлены.
+- `.env.example`, `lib/db-readonly.ts`: комментарии приведены к новому контракту.
+- `tests/feature-flags.test.ts` (3 теста): включение по умолчанию, отключение каждым env-флагом, неизменность remote/LAN; `tests/integration/auth-http.test.ts`: production-сервер явно отключает три режима для проверки аварийного выключателя и прежних 403/FEATURE_DISABLED.
+
+### Проверки
+
+- `npm run typecheck`, `npm run lint` — exit 0.
+- `npm test` — **278/278 pass**; targeted 29/29.
+- `npm run build` — exit 0 (Next.js 16.5.3, 21 страница, те же два известных несмертельных tracing warning).
+- `npm run test:integration` — 8/8; `npm run test:e2e` — 1/1; `npm run test:runner` — первый полный 13/14 (таймаут-флейк `SPIKE-001`), targeted `tests/runner/wsl-sandbox.test.ts` — 10/10, повторный полный — 14/14. Код runner не менялся.
+- Живой `GET http://127.0.0.1:3011/api/health`: `developerMode:true`, `orchestratorExecution:true`, `databaseReadOnly:true`, `databaseRemote` отсутствует/false, `lanAccess:false`; dev-сервер подхватил изменение без перезапуска.
+
+### Ограничения
+
+- Локальные режимы не используют отдельный sandbox: команды и запись файлов идут от имени процесса приложения в разрешённых `AGENT_WORKSPACE_ROOTS`; перед включением убедитесь, что в этих папках нет ненужных секретов/бэкапов и есть внешние копии. Удалённый MySQL/LAN не открываются.
+- V1 остаётся Safety Preview 0.9.x; 1.0 Stable и приёмка A01–A37 не заявлены, остальное — в `docs/V2-ROADMAP.md`.
+
+## [0.9.1-secret-files-dpapi-v1-freeze] — 2026-12-25
+
+### Версия 1: заморозка готового набора
+
+- Зафиксирована граница объёма: готовые возможности Safety Preview 0.9.x объявлены **версией 1** (рабочий набор, не 1.0 Stable и не приёмка A01–A37). Всё незакрытое перенесено в [docs/V2-ROADMAP.md](docs/V2-ROADMAP.md).
+
+### Добавлено
+
+- `lib/secret-file.ts`: `readSecretTextFile` (обычный файл, не symlink, лимит 64 КБ, снятие одного перевода строки, прозрачная расшифровка DPAPI-конверта `dpapi-current-user/v1:`), `resolvePassphraseSource` (env имеет приоритет над файлом), `SecretFileError` с кодами `SECRET_FILE_INVALID`/`SECRET_FILE_UNREADABLE`/`SECRET_FILE_TOO_LARGE`/`SECRET_FILE_EMPTY`/`SECRET_DPAPI_UNAVAILABLE`/`SECRET_DPAPI_FAILED`; сообщения ошибок не содержат секрет и путь.
+- `scripts/secret-protect.ts` + `npm run secret:protect -- --in <файл> --out <dpapi-файл>`: Windows DPAPI `CurrentUser`, `wx`/0600, без перезаписи и без печати секрета.
+- `scripts/backup.ts` (`BACKUP_PASSPHRASE_FILE`), `scripts/eval.ts` и `scripts/eval-decrypt.ts` (`EVAL_REPORT_PASSPHRASE_FILE`), `lib/quality/evaluation-handler.ts` (`QUALITY_ARTIFACT_PASSPHRASE_FILE`): парольная фраза может читаться из обычного или DPAPI-файла; env-переменная по-прежнему имеет приоритет.
+- `tests/secret-file.test.ts` — 5 unit (SECRET-FILE-01…05), плюс тест в `tests/quality-job-handler.test.ts` для `QUALITY_ARTIFACT_PASSPHRASE_FILE`.
+
+### Проверки
+
+- `npm run typecheck` и `npm run lint` — exit 0.
+- `npm test` — **277/277 pass** (~20,3 с); targeted 27/27.
+- `npm run build` — exit 0 (Next.js 16.5.3, 21 страница; известные несмертельные warning `lib/app-db.ts:361` и `lib/workspace/staging.ts:217`).
+- `npm run test:integration` — **8/8 pass**; `npm run test:e2e` — **1/1 pass**; `npm run test:runner` — **14/14 pass с первого полного прогона**.
+- `SECRET-FILE-03…05` запускают реальные CLI (`secret:protect`, `db:backup/db:restore`, `eval:decrypt`) на Windows DPAPI; временные каталоги изолированы, данные владельца не затрагивались.
+
+### Ограничения и версия 2
+
+- DPAPI-файлы доступны только Windows CurrentUser; без дополнительной entropy/ACL-проверки/ротации ключей и без внешнего якоря. Обычный текстовый ключ/переменные env по-прежнему поддерживаются.
+- Парольная фраза остаётся в памяти процесса; DPAPI-файл не заменяет KMS/аппаратное хранилище. Шифрование embeddings, памяти/знаний, остальных артефактов и старых копий не выполнено.
+- Незакрытые пункты, включая приёмку A01–A37, реальный MySQL 5.6, EVAL на рабочей модели, Node-профиль runner, tool-loop, смысловое ревью, расписание retention, ANN/реранкер/OCR и эксплуатационную упаковку, зафиксированы в `docs/V2-ROADMAP.md` и относятся к версии 2.
+## [0.9.1-audit-key-dpapi-preview] — 2026-12-25 (исторический срез до DPAPI-файлов парольных фраз)
 
 ### Добавлено
 - `lib/dpapi.ts`: Windows DPAPI (`CurrentUser`) для локальных секретов. `protectDpapiSecret(secret)` и `unprotectDpapiSecret(envelope)` вызывают `powershell.exe` с фиксированными скриптами `System.Security.ProtectedData.Protect/Unprotect` (Scope CurrentUser); base64 передаётся только через stdin, секрет, шифртекст и stderr не попадают в сообщения об ошибках. Конверт `{format:"dpapi-current-user/v1", ciphertext}` сериализуется `serializeDpapiEnvelope` с префиксом `dpapi-current-user/v1:`; `parseDpapiEnvelope` возвращает null для обычного текста и `DpapiError` для битого конверта. `isDpapiAvailable()` истинна только на win32; на других платформах protect/unprotect дают `DPAPI_UNAVAILABLE`. Лимиты: секрет ≤8 КБ, шифртекст ≤64 К символов, строгая base64-проверка; коды `DPAPI_ENVELOPE_INVALID`/`DPAPI_PROTECT_FAILED`/`DPAPI_UNPROTECT_FAILED`.

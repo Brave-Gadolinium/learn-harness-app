@@ -6,12 +6,17 @@ import {
   EvalReportCryptoError,
   decryptEvalReport,
 } from "../lib/eval-report-crypto";
+import {
+  EVAL_REPORT_PASSPHRASE_FILE_ENV,
+  SecretFileError,
+  resolvePassphraseSource,
+} from "../lib/secret-file";
 
 const USAGE = [
   "Использование: npm run eval:decrypt -- <зашифрованный.json> [--output <файл.json>]",
   "",
   `Расшифровывает отчёт EVAL в формате ${EVAL_REPORT_ENCRYPTION_FORMAT} (AES-256-GCM + scrypt).`,
-  "Парольная фраза берётся только из EVAL_REPORT_PASSPHRASE (12..1024 символов).",
+  "Парольная фраза берётся из EVAL_REPORT_PASSPHRASE (12..1024 символов) или путь к обычному/DPAPI-файлу из EVAL_REPORT_PASSPHRASE_FILE.",
   "По умолчанию результат пишется рядом как <имя>.decrypted.json; существующий файл не перезаписывается.",
   "Расшифрованный отчёт — открытый текст; удалите его после использования.",
   "Код выхода: 0 — расшифровано; 1 — ошибка.",
@@ -56,13 +61,18 @@ function parseArgs(argv: string[]): DecryptOptions {
 
 function main(): void {
   const options = parseArgs(process.argv.slice(2));
-  const rawPassphrase = process.env.EVAL_REPORT_PASSPHRASE;
-  if (rawPassphrase === undefined) {
+  const resolved = resolvePassphraseSource(
+    process.env,
+    "EVAL_REPORT_PASSPHRASE",
+    EVAL_REPORT_PASSPHRASE_FILE_ENV,
+  );
+  if (resolved === null) {
     throw new EvalReportCryptoError(
       "EVAL_REPORT_PASSPHRASE_REQUIRED",
-      "Для расшифровки задайте парольную фразу отчёта EVAL в EVAL_REPORT_PASSPHRASE.",
+      "Для расшифровки задайте парольную фразу отчёта EVAL в EVAL_REPORT_PASSPHRASE или путь в EVAL_REPORT_PASSPHRASE_FILE.",
     );
   }
+  const rawPassphrase = resolved.value;
   const input = path.resolve(options.inputPath);
   let stat: fs.Stats;
   try {
@@ -115,6 +125,8 @@ try {
   main();
 } catch (error) {
   if (error instanceof EvalReportCryptoError) {
+    console.error(`[${error.code}] ${error.message}`);
+  } else if (error instanceof SecretFileError) {
     console.error(`[${error.code}] ${error.message}`);
   } else {
     console.error("Не удалось расшифровать отчёт EVAL.");

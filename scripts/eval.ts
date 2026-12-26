@@ -19,6 +19,11 @@ import {
   EvalReportCryptoError,
   normalizeEvalReportPassphrase,
 } from "../lib/eval-report-crypto";
+import {
+  EVAL_REPORT_PASSPHRASE_FILE_ENV,
+  SecretFileError,
+  resolvePassphraseSource,
+} from "../lib/secret-file";
 
 const USAGE = [
   "Использование: npm run eval -- --dataset <файл.json> [--model <имя>] [--repeats N]",
@@ -29,8 +34,8 @@ const USAGE = [
   `Модель по умолчанию: OLLAMA_MODEL («${configuredModel}»).`,
   "Отчёт по умолчанию: <APP_DATA_DIR>/evals/eval_<model>_<timestamp>.json.",
   "Сырые ответы модели в отчёт НЕ включаются без явного --include-outputs.",
-  `--encrypt шифрует файл отчёта (AES-256-GCM + scrypt) в памяти до записи; фраза ${EVAL_REPORT_PASSPHRASE_MIN_CHARS}..${EVAL_REPORT_PASSPHRASE_MAX_CHARS} символов задаётся только в EVAL_REPORT_PASSPHRASE.`,
-  "Расшифровка: npm run eval:decrypt -- <зашифрованный.json> [--output <файл.json>] (фраза из EVAL_REPORT_PASSPHRASE).",
+  `--encrypt шифрует файл отчёта (AES-256-GCM + scrypt) в памяти до записи; фраза ${EVAL_REPORT_PASSPHRASE_MIN_CHARS}..${EVAL_REPORT_PASSPHRASE_MAX_CHARS} символов задаётся в EVAL_REPORT_PASSPHRASE или путь к обычному/DPAPI-файлу в EVAL_REPORT_PASSPHRASE_FILE.`,
+  "Расшифровка: npm run eval:decrypt -- <зашифрованный.json> [--output <файл.json>] (фраза из EVAL_REPORT_PASSPHRASE или EVAL_REPORT_PASSPHRASE_FILE).",
   "Код выхода: 0 — прогон успешен (и порог выполнен или не задан); 2 — порог не выполнен; 1 — ошибка.",
 ].join("\n");
 
@@ -114,13 +119,18 @@ async function main(): Promise<void> {
   const options = parseArgs(process.argv.slice(2));
   let passphrase: string | undefined;
   if (options.encrypt) {
-    const raw = process.env.EVAL_REPORT_PASSPHRASE;
-    if (raw === undefined) {
+    const resolved = resolvePassphraseSource(
+      process.env,
+      "EVAL_REPORT_PASSPHRASE",
+      EVAL_REPORT_PASSPHRASE_FILE_ENV,
+    );
+    if (resolved === null) {
       throw new EvalReportCryptoError(
         "EVAL_REPORT_PASSPHRASE_REQUIRED",
-        "Для --encrypt задайте парольную фразу отчёта EVAL в EVAL_REPORT_PASSPHRASE.",
+        "Для --encrypt задайте парольную фразу отчёта EVAL в EVAL_REPORT_PASSPHRASE или путь в EVAL_REPORT_PASSPHRASE_FILE.",
       );
     }
+    const raw = resolved.value;
     // Проверка фразы до обращения к Ollama: неверная фраза не запускает прогон.
     normalizeEvalReportPassphrase(raw);
     passphrase = raw;
@@ -183,6 +193,8 @@ main().catch((error: unknown) => {
   if (error instanceof EvalError) {
     console.error(`[${error.code}] ${error.message}`);
   } else if (error instanceof EvalReportCryptoError) {
+    console.error(`[${error.code}] ${error.message}`);
+  } else if (error instanceof SecretFileError) {
     console.error(`[${error.code}] ${error.message}`);
   } else {
     console.error("Не удалось выполнить EVAL-прогон.");

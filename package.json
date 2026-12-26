@@ -17,6 +17,7 @@
     "db:restore": "node --import tsx scripts/backup.ts restore",
     "audit:verify": "node --import tsx scripts/audit-verify.ts",
     "audit:key-protect": "node --import tsx scripts/audit-key-protect.ts",
+    "secret:protect": "node --import tsx scripts/secret-protect.ts",
     "retention:run": "node --import tsx scripts/retention-run.ts",
     "quality:prune": "node --import tsx scripts/quality-artifacts.ts",
     "applies:prune": "node --import tsx scripts/apply-backups.ts",

@@ -372,15 +372,15 @@ export default function Home() {
     const content = (options?.content ?? draft).trim();
     if (!content || streaming) return;
     if (orchestratorMode && !auth?.capabilities.orchestratorExecution) {
-      setError('Оркестратор отключён в 0.9 Safety Preview.');
+      setError('Оркестратор отключён настройкой сервера: AI_ORCHESTRATOR_ENABLED=false.');
       return;
     }
     if (agentMode && !auth?.capabilities.developerMode) {
-      setError('Режим разработчика отключён в 0.9 Safety Preview.');
+      setError('Режим разработчика отключён настройкой сервера: AI_DEVELOPER_MODE_ENABLED=false.');
       return;
     }
     if (databaseMode && !auth?.capabilities.databaseReadOnly) {
-      setError('Режим базы данных отключён в 0.9 Safety Preview.');
+      setError('Режим базы данных отключён настройкой сервера: AI_DB_LOCAL_READONLY_PREVIEW=false.');
       return;
     }
     const cleanContextProjectId = contextProjectId.trim();

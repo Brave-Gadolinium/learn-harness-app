@@ -1,10 +1,13 @@
 /**
- * Возможности окружения 0.9 Safety Preview.
+ * Возможности локального окружения.
  *
- * Опасные режимы (host execution, оркестратор, удалённый MySQL, LAN)
- * намеренно не включаются переменными окружения: у них ещё нет доказанных
- * изолированного runtime, утверждённых профилей проверок и TLS-границы.
- * Значение true в env не является разрешением.
+ * Локальные режимы (host execution в разрешённых папках, оркестратор и
+ * локальная БД только на чтение) включены по умолчанию для владельца
+ * этого однопользовательского приложения. Владелец может отключить каждый
+ * из них явным `false`/`0` в env.
+ *
+ * Удалённый MySQL и LAN по-прежнему недоступны: для них нет подтверждённой
+ * TLS-границы, минимальных прав и политики публикации.
  */
 
 export type RuntimeCapability =
@@ -26,26 +29,29 @@ export type RuntimeCapabilities = {
 
 export const RELEASE_STAGE = "0.9-safety-preview" as const;
 
-function isEnabled(value: string | undefined): boolean {
-  return value === "1" || value?.toLowerCase() === "true";
-}
+export const DEVELOPER_MODE_ENABLED_ENV = "AI_DEVELOPER_MODE_ENABLED";
+export const ORCHESTRATOR_ENABLED_ENV = "AI_ORCHESTRATOR_ENABLED";
+export const DB_READONLY_PREVIEW_ENV = "AI_DB_LOCAL_READONLY_PREVIEW";
 
 /**
- * Возвращает фактически доступные возможности.
- *
- * `databaseReadOnly` остаётся явным локальным preview-opt-in для синтетической
- * или согласованной локальной БД. Он не открывает удалённые источники и не
- * считается доказательством готовности DB-01..05.
+ * Локальный режим включён, пока владелец явно не выключил его в env.
+ * Это позволяет использовать уже реализованные режимы без правки `.env.local`
+ * и одновременно оставляет аварийный выключатель `false`/`0`.
  */
+function isEnabledByDefault(value: string | undefined): boolean {
+  const normalized = value?.trim().toLowerCase();
+  return normalized !== "0" && normalized !== "false";
+}
+
 export function getRuntimeCapabilities(
   env: Record<string, string | undefined> = process.env,
 ): RuntimeCapabilities {
   return {
     releaseStage: RELEASE_STAGE,
     authRequired: true,
-    developerMode: false,
-    orchestratorExecution: false,
-    databaseReadOnly: isEnabled(env.AI_DB_LOCAL_READONLY_PREVIEW),
+    developerMode: isEnabledByDefault(env[DEVELOPER_MODE_ENABLED_ENV]),
+    orchestratorExecution: isEnabledByDefault(env[ORCHESTRATOR_ENABLED_ENV]),
+    databaseReadOnly: isEnabledByDefault(env[DB_READONLY_PREVIEW_ENV]),
     databaseRemote: false,
     lanAccess: false,
   };
@@ -72,11 +78,11 @@ export function isCapabilityEnabled(
 
 export const FEATURE_DISABLED_MESSAGES: Record<RuntimeCapability, string> = {
   developerMode:
-    "Режим разработчика отключён в 0.9 Safety Preview: изолированный runtime и утверждённый профиль проверок ещё не подтверждены на целевом ПК.",
+    "Режим разработчика отключён настройкой сервера. Включите его, удалив AI_DEVELOPER_MODE_ENABLED=false (или задав 1/true) и перезапустив приложение.",
   orchestratorExecution:
-    "Оркестратор выполнения отключён в 0.9 Safety Preview: независимые quality gates и изолированный runtime ещё не внедрены. Доступен только просмотр сохранённых журналов.",
+    "Оркестратор production-задач отключён настройкой сервера. Включите его, удалив AI_ORCHESTRATOR_ENABLED=false (или задав 1/true) и перезапустив приложение.",
   databaseReadOnly:
-    "Режим базы данных отключён. Для локального preview задайте AI_DB_LOCAL_READONLY_PREVIEW=true только после проверки read-only прав и подтверждённой отмены запросов.",
+    "Режим базы данных (только чтение) отключён настройкой сервера. Включите его, удалив AI_DB_LOCAL_READONLY_PREVIEW=false (или задав 1/true) и перезапустив приложение.",
   databaseRemote:
     "Удалённый MySQL отключён в 0.9 Safety Preview: TLS-политика, минимальные права и доказуемая отмена запросов не подтверждены.",
   lanAccess:

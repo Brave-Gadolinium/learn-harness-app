@@ -63,7 +63,8 @@ export function listDbConfigs(): DbServerConfig[] {
     ['local', 'AI_DB_LOCAL', 'Локальный MySQL'],
     ['remote', 'AI_DB_REMOTE', 'Удалённый MySQL'],
   ] as const) {
-    // 0.9 Safety Preview: удалённый MySQL и базы без подтверждённых read-only прав не подключаются.
+    // Удалённый MySQL всегда отключён; локальный источник можно выключить через
+    // AI_DB_LOCAL_READONLY_PREVIEW=false.
     if (id === 'remote') continue;
     if (id === 'local' && !isCapabilityEnabled('databaseReadOnly')) continue;
     const host = (process.env[`${prefix}_HOST`] || '').trim();
